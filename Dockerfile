@@ -21,7 +21,7 @@ COPY docker/runtime-packages.sha256 /runtime-packages.sha256
 COPY docker/fetch-runtime-packages.mjs /fetch-runtime-packages.mjs
 RUN node /fetch-runtime-packages.mjs
 
-FROM cgr.dev/chainguard/wolfi-base@sha256:d59fd2d1d21e913b12a8d56064e9aaf61f818289bd18b17132a0c4fde2358cea AS runtime-packages
+FROM cgr.dev/chainguard/wolfi-base@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS runtime-packages
 
 COPY docker/runtime-packages.sha256 /tmp/runtime-packages.sha256
 COPY docker/runtime-packages.lock /tmp/runtime-packages.lock
