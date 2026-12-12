@@ -330,7 +330,8 @@ export class SearchWorkerPool {
   }
 
   private enqueueReset(error: Error & { statusCode?: number }) {
-    if (this.resetQueued) return this.lifecycle;
+    // Coalesce restarts, but close must drain work accepted while a restart awaited termination.
+    if (this.resetQueued && !this.closed) return this.lifecycle;
     this.resetQueued = true;
     this.lifecycle = this.lifecycle.then(
       () => this.resetAll(error),
@@ -381,7 +382,11 @@ export class SearchWorkerPool {
     clearTimeout(this.readyTimer);
     this.readyTimer = undefined;
     this.ready = false;
-    if (readinessFailure) this.searchReadinessFailures += 1;
+    // Stop accepting retries before rejecting queued requests. Termination yields to their callers.
+    if (readinessFailure) {
+      this.searchReadinessFailures += 1;
+      this.searchDegraded = this.searchReadinessFailures >= this.maximumReadyAttempts();
+    }
     if (this.active) this.active.reject(error);
     this.active = undefined;
     for (const task of this.queue.splice(0)) task.reject(error);
@@ -393,11 +398,7 @@ export class SearchWorkerPool {
     } finally {
       this.workers.delete(worker);
     }
-    if (this.closed || this.resetQueued) return;
-    if (readinessFailure && this.searchReadinessFailures >= this.maximumReadyAttempts()) {
-      this.searchDegraded = true;
-      return;
-    }
+    if (this.closed || this.resetQueued || this.searchDegraded) return;
     this.spawnSearchWorker();
   }
 
@@ -408,7 +409,10 @@ export class SearchWorkerPool {
     clearTimeout(this.diagnosticsReadyTimer);
     this.diagnosticsReadyTimer = undefined;
     this.diagnosticsReady = false;
-    if (readinessFailure) this.diagnosticsReadinessFailures += 1;
+    if (readinessFailure) {
+      this.diagnosticsReadinessFailures += 1;
+      this.diagnosticsDegraded = this.diagnosticsReadinessFailures >= this.maximumReadyAttempts();
+    }
     this.diagnosticsCache = undefined;
     this.diagnosticsPending?.reject(error);
     this.diagnosticsPending = undefined;
@@ -422,11 +426,7 @@ export class SearchWorkerPool {
     } finally {
       this.workers.delete(worker);
     }
-    if (this.closed || this.resetQueued) return;
-    if (readinessFailure && this.diagnosticsReadinessFailures >= this.maximumReadyAttempts()) {
-      this.diagnosticsDegraded = true;
-      return;
-    }
+    if (this.closed || this.resetQueued || this.diagnosticsDegraded) return;
     this.spawnDiagnosticsWorker();
   }
 

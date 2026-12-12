@@ -50,9 +50,9 @@ export function getAdminSettings(config: AppConfig): AdminSettings {
 export function updateAdminSettings(config: AppConfig, update: AdminSettingsUpdate): AdminSettings {
   const persisted = loadPersistedSettings(config.configPath);
   const next = buildPersistedSettings(config, persisted, update);
-  validateLiveSettings(config, next, update);
+  const integrations = resolveAndValidateIntegrations(config, next, update);
   persistSettings(config, next);
-  applyRuntimeSettings(config, next, update);
+  applyRuntimeSettings(config, next, update, integrations);
   return getAdminSettings(config);
 }
 
@@ -130,18 +130,23 @@ function clonePersistedSettings(persisted: PersistedAppSettings): PersistedAppSe
   };
 }
 
-function applyRuntimeSettings(config: AppConfig, next: PersistedAppSettings, update: AdminSettingsUpdate) {
+function applyRuntimeSettings(
+  config: AppConfig,
+  next: PersistedAppSettings,
+  update: AdminSettingsUpdate,
+  integrations: ReturnType<typeof resolveAndValidateIntegrations>
+) {
   if (typeof update.fixtureMode === "boolean") config.fixtureMode = update.fixtureMode;
 
   if (update.plex) {
-    config.plex.baseUrl = update.plex.baseUrl !== undefined ? next.plex?.baseUrl : next.plex?.baseUrl ?? config.plex.baseUrl;
+    config.plex.baseUrl = integrations.plexBaseUrl;
     config.plex.webBaseUrl = update.plex.webBaseUrl !== undefined ? next.plex?.webBaseUrl ?? "https://app.plex.tv/desktop" : next.plex?.webBaseUrl ?? config.plex.webBaseUrl;
-    config.plex.token = shouldUsePersistedPlexToken(config, update, next) ? next.plex?.token : next.plex?.token ?? config.plex.token;
+    config.plex.token = integrations.plexToken;
   }
 
   if (update.seerr) {
-    config.seerr.baseUrl = update.seerr.baseUrl !== undefined ? next.seerr?.baseUrl : next.seerr?.baseUrl ?? config.seerr.baseUrl;
-    config.seerr.apiKey = shouldUsePersistedSeerrKey(config, update, next) ? next.seerr?.apiKey : next.seerr?.apiKey ?? config.seerr.apiKey;
+    config.seerr.baseUrl = integrations.seerrBaseUrl;
+    config.seerr.apiKey = integrations.seerrApiKey;
   }
 
   if (update.ai) {
@@ -187,18 +192,6 @@ function applyRuntimeSettings(config: AppConfig, next: PersistedAppSettings, upd
   );
 }
 
-function shouldUsePersistedPlexToken(config: AppConfig, update: AdminSettingsUpdate, next: PersistedAppSettings) {
-  if (update.plex?.clearToken || update.plex?.token) return true;
-  if (update.plex?.baseUrl !== undefined && !isSameHttpOrigin(next.plex?.baseUrl, config.plex.baseUrl)) return true;
-  return false;
-}
-
-function shouldUsePersistedSeerrKey(config: AppConfig, update: AdminSettingsUpdate, next: PersistedAppSettings) {
-  if (update.seerr?.clearApiKey || update.seerr?.apiKey) return true;
-  if (update.seerr?.baseUrl !== undefined && !isSameHttpOrigin(next.seerr?.baseUrl, config.seerr.baseUrl)) return true;
-  return false;
-}
-
 function persistSettings(config: AppConfig, next: PersistedAppSettings) {
   ensurePrivateDirectory(dirname(config.configPath));
   const temporaryPath = `${config.configPath}.tmp-${process.pid}-${Date.now()}`;
@@ -228,7 +221,7 @@ function persistSettings(config: AppConfig, next: PersistedAppSettings) {
   }
 }
 
-function validateLiveSettings(config: AppConfig, next: PersistedAppSettings, update: AdminSettingsUpdate) {
+function resolveAndValidateIntegrations(config: AppConfig, next: PersistedAppSettings, update: AdminSettingsUpdate) {
   const fixtureMode = typeof update.fixtureMode === "boolean" ? update.fixtureMode : config.fixtureMode;
   const plexBaseUrl = update.plex?.baseUrl !== undefined ? next.plex?.baseUrl : next.plex?.baseUrl ?? config.plex.baseUrl;
   const plexOriginChanged = update.plex?.baseUrl !== undefined && !isSameHttpOrigin(next.plex?.baseUrl, config.plex.baseUrl);
@@ -250,6 +243,9 @@ function validateLiveSettings(config: AppConfig, next: PersistedAppSettings, upd
   if (!fixtureMode && (!seerrBaseUrl || !seerrApiKey)) {
     throw Object.assign(new Error("Seerr base URL and Seerr API key are required when fixture mode is off."), { statusCode: 400 });
   }
+
+  // Resolve against the previous origins once, before mutating either live URL.
+  return { plexBaseUrl, plexToken, seerrBaseUrl, seerrApiKey };
 }
 
 function emptyToUndefined(value: string) {

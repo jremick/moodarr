@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,10 @@ import { updateAdminSettings } from "../src/server/admin/configStore";
 import { loadConfig } from "../src/server/config";
 
 const temporaryDirectories: string[] = [];
+const fixtureIntegrations = {
+  plex: { baseUrl: "https://plex.example", token: randomUUID() },
+  seerr: { baseUrl: "https://seerr.example", apiKey: randomUUID() }
+};
 
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
@@ -57,6 +62,49 @@ describe("persisted settings", () => {
 
     expect(() => updateAdminSettings(config, { sync: { intervalMinutes: 45 } })).toThrow();
     expect(config.sync.intervalMinutes).toBe(15);
+  });
+
+  it("drops old credentials immediately when fixture mode allows changing integration origins", () => {
+    const { directory, configPath } = temporaryConfigPath();
+    const config = loadTestConfig(directory, configPath);
+    updateAdminSettings(config, fixtureIntegrations);
+
+    const updated = updateAdminSettings(config, {
+      plex: { baseUrl: "https://new-plex.example" },
+      seerr: { baseUrl: "https://seerr.example:8443" }
+    });
+
+    expect(updated.plex.tokenConfigured).toBe(false);
+    expect(updated.seerr.apiKeyConfigured).toBe(false);
+    const reloaded = loadTestConfig(directory, configPath);
+    expect(config.plex).toEqual(reloaded.plex);
+    expect(config.seerr).toEqual(reloaded.seerr);
+    expect(config.knownSecrets).toEqual(expect.arrayContaining([fixtureIntegrations.plex.token, fixtureIntegrations.seerr.apiKey]));
+    expect(() => updateAdminSettings(config, { fixtureMode: false })).toThrow(/Plex token/);
+    updateAdminSettings(config, { plex: { token: randomUUID() } });
+    expect(() => updateAdminSettings(config, { fixtureMode: false })).toThrow(/Seerr API key/);
+    expect(config.fixtureMode).toBe(true);
+  });
+
+  it("keeps credentials for path changes and accepts explicit replacements for new origins", () => {
+    const { directory, configPath } = temporaryConfigPath();
+    const config = loadTestConfig(directory, configPath);
+    updateAdminSettings(config, fixtureIntegrations);
+
+    updateAdminSettings(config, {
+      plex: { baseUrl: "https://plex.example:443/library" },
+      seerr: { baseUrl: "https://seerr.example/requests" }
+    });
+    expect(config.plex.token).toBe(fixtureIntegrations.plex.token);
+    expect(config.seerr.apiKey).toBe(fixtureIntegrations.seerr.apiKey);
+
+    const replacement = {
+      plex: { baseUrl: "https://new-plex.example", token: randomUUID() },
+      seerr: { baseUrl: "https://new-seerr.example", apiKey: randomUUID() }
+    };
+    updateAdminSettings(config, replacement);
+    expect(config.plex.token).toBe(replacement.plex.token);
+    expect(config.seerr.apiKey).toBe(replacement.seerr.apiKey);
   });
 
   it("reloads an explicitly saved Luna Fast profile without applying the legacy Standard fallback", () => {

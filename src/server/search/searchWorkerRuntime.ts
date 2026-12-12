@@ -33,26 +33,31 @@ const db = createDatabase(config.dbPath);
 const repository = new MediaRepository(db, { runStartupRepairs: false });
 const service = role === "search" ? createConfiguredSearchService(config, repository, new SeerrClient(config), new UserRepository(db)) : undefined;
 
+function postFailure(id: number, error: unknown) {
+  const statusCode = typeof error === "object" && error && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 500;
+  parentPort?.postMessage({ type: "error", id, statusCode, error: safeErrorMessage(error, config.knownSecrets) });
+}
+
 parentPort?.on("message", async (message: SearchMessage | RecommendationDiagnosticsMessage) => {
   if (message.type === "recommendationDiagnostics") {
     if (role !== "diagnostics") return;
     try {
       parentPort?.postMessage({ type: "recommendationDiagnosticsResult", id: message.id, result: repository.recommendationDiagnostics() });
     } catch (error) {
-      const statusCode = typeof error === "object" && error && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 500;
-      parentPort?.postMessage({ type: "error", id: message.id, statusCode, error: safeErrorMessage(error, config.knownSecrets) });
+      postFailure(message.id, error);
     }
     return;
   }
   if (role !== "search" || !service) return;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new DOMException("Search deadline exceeded.", "TimeoutError")), message.deadlineMs);
+  const timer = setTimeout(() => {
+    controller.abort(Object.assign(new DOMException("Search deadline exceeded.", "TimeoutError"), { statusCode: 504 }));
+  }, message.deadlineMs);
   try {
     const result = await service.search(message.request, { authUserId: message.authUserId, exposeBriefDiagnostics: message.exposeBriefDiagnostics, signal: controller.signal });
     parentPort?.postMessage({ type: "searchResult", id: message.id, result });
   } catch (error) {
-    const statusCode = typeof error === "object" && error && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 500;
-    parentPort?.postMessage({ type: "error", id: message.id, statusCode, error: safeErrorMessage(error, config.knownSecrets) });
+    postFailure(message.id, error);
   } finally {
     clearTimeout(timer);
   }

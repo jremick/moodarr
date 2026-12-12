@@ -200,6 +200,8 @@ export class SyncWorkerPool {
       this.degraded = false;
     } else if (options.readinessFailure) {
       this.readinessFailures += 1;
+      // A retry during termination must not queue behind a worker we won't replace.
+      this.degraded = this.readinessFailures >= Math.max(1, this.options.maxWorkerReadyAttempts ?? maxWorkerReadyAttempts);
     }
     if (this.active) this.active.reject(error);
     this.active = undefined;
@@ -216,11 +218,7 @@ export class SyncWorkerPool {
         }
       })
     );
-    if (this.closed) return;
-    if (options.readinessFailure && this.readinessFailures >= Math.max(1, this.options.maxWorkerReadyAttempts ?? maxWorkerReadyAttempts)) {
-      this.degraded = true;
-      return;
-    }
+    if (this.closed || this.degraded) return;
     this.spawn();
   }
 }

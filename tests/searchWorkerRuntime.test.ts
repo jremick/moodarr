@@ -48,4 +48,13 @@ describe("search worker abort handling", () => {
     expect(runtime.postMessage).toHaveBeenCalledWith({ type: "error", id: 8, statusCode: 500, error: "Search cancelled." });
     expect(runtime.postMessage.mock.calls.some(([message]) => message.type === "searchResult")).toBe(false);
   });
+
+  it("returns the same 504 as the pool deadline when search propagates the worker timeout", async () => {
+    runtime.search.mockImplementation(async (_request: SearchRequest, { signal }: { signal: AbortSignal }) => {
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      signal.throwIfAborted();
+    });
+    await runtime.handler!({ type: "search", id: 9, request: { query: "cozy mystery" }, deadlineMs: 0 });
+    expect(runtime.postMessage).toHaveBeenCalledWith({ type: "error", id: 9, statusCode: 504, error: "Search deadline exceeded." });
+  });
 });

@@ -138,12 +138,17 @@ describe("SearchWorkerPool", () => {
     });
 
     try {
-      const search = pool.search({ query: "queued while starting", useAi: false });
-      const diagnostics = pool.recommendationDiagnostics({ fresh: true });
-      await Promise.all([
-        expect(search).rejects.toMatchObject({ statusCode: 503, message: expect.stringContaining("did not become ready") }),
-        expect(diagnostics).rejects.toMatchObject({ statusCode: 503, message: expect.stringContaining("did not become ready") })
-      ]);
+      const search = () => pool.search({ query: "queued while starting", useAi: false });
+      const diagnostics = () => pool.recommendationDiagnostics({ fresh: true });
+      // Each caller retries independently as soon as its own worker fails.
+      const retryDuringShutdown = async (role: "search" | "diagnostics", request: () => Promise<unknown>) => {
+        await expect(request()).rejects.toMatchObject({ statusCode: 503, message: expect.stringContaining("did not become ready") });
+        await expect(request()).rejects.toMatchObject({ statusCode: 503, message: expect.stringContaining("before its startup deadline") });
+        const retry = request().catch((error: unknown) => error);
+        expect(pool.status().roles[role].queued).toBe(0);
+        expect(await retry).toMatchObject({ statusCode: 503, message: expect.stringContaining("unavailable because it did not become ready") });
+      };
+      await Promise.all([retryDuringShutdown("search", search), retryDuringShutdown("diagnostics", diagnostics)]);
       await waitUntil(() => pool.status().state === "degraded" && pool.status().workerCount === 0);
       expect(pool.status()).toMatchObject({
         ready: false,
@@ -161,6 +166,27 @@ describe("SearchWorkerPool", () => {
       await expect(pool.recommendationDiagnostics({ fresh: true })).rejects.toMatchObject({ statusCode: 503 });
       await new Promise((resolve) => setTimeout(resolve, 75));
       expect(pool.status().workerCount).toBe(0);
+    } finally {
+      await pool.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("settles retries submitted while a configuration restart overlaps shutdown", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "moodarr-search-worker-restart-close-"));
+    const config = createTestConfig(directory);
+    const pool = new SearchWorkerPool(config, { runtimeUrl: new URL("./fixtures/neverReadyWorker.ts", import.meta.url) });
+    try {
+      const first = pool.search({ query: "before restart" });
+      const restart = pool.restart(config);
+      await expect(first).rejects.toMatchObject({ statusCode: 503 });
+      const retried = Promise.allSettled([pool.search({ query: "retry" }), pool.recommendationDiagnostics()]);
+      await Promise.all([restart, pool.close()]);
+      expect(pool.status()).toMatchObject({ closed: true, queued: 0, workerCount: 0 });
+      expect(await retried).toMatchObject([
+        { status: "rejected", reason: { statusCode: 503 } },
+        { status: "rejected", reason: { statusCode: 503 } }
+      ]);
     } finally {
       await pool.close();
       rmSync(directory, { recursive: true, force: true });

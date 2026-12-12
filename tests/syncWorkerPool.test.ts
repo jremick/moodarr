@@ -94,9 +94,12 @@ describe("sync worker", () => {
     });
 
     try {
-      const run = pool.run();
-      await expect(run).rejects.toThrow("did not become ready");
-      await waitUntil(() => pool.status().state === "degraded");
+      await expect(pool.run()).rejects.toThrow("did not become ready before its startup deadline");
+      await expect(pool.run()).rejects.toThrow("did not become ready before its startup deadline");
+      const retry = pool.run().catch((error: unknown) => error);
+      expect(pool.status().running).toBe(false);
+      expect(await retry).toMatchObject({ message: expect.stringContaining("unavailable because it did not become ready") });
+      await waitUntil(() => pool.status().state === "degraded" && pool.status().workerCount === 0);
       expect(pool.status()).toMatchObject({
         ready: false,
         state: "degraded",
