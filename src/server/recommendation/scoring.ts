@@ -1,6 +1,7 @@
 import type { RankingExperiments } from "./rankingExperiments";
 import { allowsViewingTerm, conflictsWithViewingIntent, strictViewingQuery } from "./viewingIntent";
-import { experientialSimilarity, contributionExplanation } from "./rankingPresentation";
+import { catalogueExplanation, experientialSimilarity, contributionExplanation } from "./rankingPresentation";
+import { normalizeDiscoveryLanguage, requestedTone, storyToneAdjustment } from "./moodLanguage";
 import { movieRuntimeFeature } from "./runtimeEvidence";
 import { createContentCueMatcher, createQueryCueMatcher, literalCuePattern } from "./queryCuePolarity";
 import { documentaryPolicy } from "./documentaryPolicy";
@@ -9,6 +10,7 @@ import type { AvailabilityGroup, ItemDetail, ItemSummary, SearchFilters, WatchCo
 import type { FeelProfile, FeelProfileAdjustment } from "./feelProfile";
 import { buildFeelProfileAdjustment, scoreFeelProfileFit } from "./feelProfile";
 import { normalizeTitle } from "../db/textNormalization";
+import { catalogueTitleKey } from "./catalogueTitleQuery";
 import { applyExplicitRequestAttemptScope, mergeHardFilters, parseRecommendationIntent, tokenize, type RecommendationIntent } from "./intent";
 import { getPreferenceProfile } from "./preferences";
 import type { RetrievalContext } from "./retrieval";
@@ -45,7 +47,7 @@ const moodLexicon: Record<string, string[]> = {
   comfort: ["warm", "gentle", "familiar", "low commitment"],
   emotionally: ["gentle", "warm", "heart", "sincere"],
   grounded: ["real", "naturalistic", "mystery", "psychological"],
-  quiet: ["gentle", "slow burn", "grounded", "low conflict"],
+  quiet: ["gentle", "calm", "grounded", "low conflict"],
   sincere: ["heart", "gentle", "warm", "emotional"],
   "family-safe": ["family", "shared-screen", "gentle"],
   suspenseful: ["thriller", "suspense", "tense", "mystery"],
@@ -141,10 +143,13 @@ export function scoreLibraryCandidates(
   watchContext: WatchContext,
   context: ScoringContext = {}
 ): RecommendationScoringResult {
-  const parsedIntent = context.resolvedIntent ?? parseRecommendationIntent(query);
+  const allItems = context.allItems ?? items;
+  const projected = context.resolvedIntent ? query : normalizeDiscoveryLanguage(query);
+  const parsedIntent = context.resolvedIntent ?? parseRecommendationIntent(
+    projected !== query && queryEqualsCatalogueTitle(query, allItems) ? query : projected
+  );
   const filters = mergeHardFilters(parsedIntent.hardFilters, explicitFilters);
   const intent = applyExplicitRequestAttemptScope(parsedIntent, filters);
-  const allItems = context.allItems ?? items;
   const reference = resolveReference(intent.referenceTitle, allItems);
   const profile = getPreferenceProfile(watchContext);
   const excludedFeatureTerms = extractExcludedFeatureTerms(intent.viewingIntent?.desiredQuery ?? intent.guardrailQuery ?? intent.query);
@@ -155,39 +160,50 @@ export function scoreLibraryCandidates(
     ? { computationByItemId: new Map(), rankByItemId: new Map() }
     : undefined;
 
+  const tone = requestedTone(intent.viewingIntent?.positiveQuery ?? intent.query);
   const scoredResults = items
     .filter((item) => !scoringContext.hiddenItemIds?.has(item.id))
     .filter((item) => matchesRecommendationFilters(item, filters, intent))
-    .map((item) => scoreItem(item, allItems, intent, filters, reference, profile, scoringContext, excludedFeatureTerms, scoreTrace?.computationByItemId))
+    .map((item) => scoreItem(item, allItems, intent, filters, reference, profile, scoringContext, excludedFeatureTerms, tone, scoreTrace?.computationByItemId))
     .filter((item): item is ItemSummary => item !== undefined && (item.score > 0 || intent.terms.length === 0));
   // score stays the raw relevance value. Seerr reads the highest raw score in the top window.
   // Owned-within-2 only changes order. rankAdjustment is set only when the final post-diversity position moved.
   const ownedMoodBoost = prefersInLibraryForMoodQuery(intent, allItems);
-  const namesCatalogueTitle = (item: { title: string; year?: number }) =>
-    queryMatchesCatalogueTitle(intent.query, item) || neutralYearNamesTitle(intent.query, item, allItems);
-  // numberedNeighborKey is a rank override. compareRank sorts on it before score.
-  // It applies to any title with a single number (years ignored, the rest of the title exact) within ±2,
-  // and only when the query names no catalogue or exact title.
-  const namedTitlePresent = scoredResults.some(namesCatalogueTitle);
-  const numberedNeighborKey = (item: ItemSummary) => {
-    if (namedTitlePresent || namesCatalogueTitle(item)) return 0;
-    const distance = nonYearNumberDistance(intent.query, item.title);
-    if (distance === 1) return 0;
-    if (distance === 2) return 1;
-    return 2;
-  };
-  const compareRank = (applyOwnedBoost: boolean) => (a: ItemSummary, b: ItemSummary) =>
-    requestAttemptFallbackRank(a, intent) - requestAttemptFallbackRank(b, intent) ||
-    numberedNeighborKey(a) - numberedNeighborKey(b) ||
-    moodLibrarySortScore(b, intent, applyOwnedBoost) - moodLibrarySortScore(a, intent, applyOwnedBoost) ||
-    moodLibraryTie(a, intent, applyOwnedBoost) - moodLibraryTie(b, intent, applyOwnedBoost) ||
-    b.score - a.score ||
-    (namesCatalogueTitle(a) ? 0 : 1) - (namesCatalogueTitle(b) ? 0 : 1) ||
-    availabilityRank(a.availabilityGroup) - availabilityRank(b.availabilityGroup) ||
-    a.title.localeCompare(b.title) ||
-    a.id.localeCompare(b.id);
-  const rawSorted = [...scoredResults].sort(compareRank(false));
-  const rankedPool = ownedMoodBoost ? [...scoredResults].sort(compareRank(true)) : rawSorted;
+  // Compute title and ownership evidence once per candidate, outside both sorts.
+  const queryKey = directTitleQueryKey(intent);
+  const namedTitles = new Set(scoredResults.filter((item) =>
+    queryMatchesCatalogueTitle(intent.query, item) || neutralYearNamesTitle(intent.query, item, allItems)
+  ));
+  const tryNumberedNeighbors = !namedTitles.size && singleNumbers(intent.query).length === 1;
+  const boostedIds = new Set<string>();
+  const entries = scoredResults.map((item) => {
+    const title = queryKey && catalogueTitleKey(item.title);
+    const exact = title && (queryKey === title || (item.year !== undefined && queryKey === `${title} ${item.year}`));
+    const moodCandidate = ownedMoodBoost && !queryPlausiblyNamesTitle(intent.query, item.title, item.year);
+    const boost = moodCandidate && isInLibraryItem(item);
+    if (boost) boostedIds.add(item.id);
+    return {
+      item,
+      fallback: requestAttemptFallbackRank(item, intent),
+      exact: Boolean(exact),
+      neighbor: tryNumberedNeighbors ? nonYearNumberDistance(intent.query, item.title) ?? 3 : 0,
+      boostedScore: item.score + (boost ? similarMoodRelevanceMargin : 0),
+      unownedMood: moodCandidate && !boost
+    };
+  });
+  const rank = (applyBoost: boolean) => [...entries].sort((a, b) =>
+    a.fallback - b.fallback ||
+    Number(b.exact) - Number(a.exact) ||
+    a.neighbor - b.neighbor ||
+    (applyBoost && (b.boostedScore - a.boostedScore || Number(a.unownedMood) - Number(b.unownedMood))) ||
+    b.item.score - a.item.score ||
+    Number(namedTitles.has(b.item)) - Number(namedTitles.has(a.item)) ||
+    availabilityRank(a.item.availabilityGroup) - availabilityRank(b.item.availabilityGroup) ||
+    a.item.title.localeCompare(b.item.title) ||
+    a.item.id.localeCompare(b.item.id)
+  ).map(({ item }) => item);
+  const rawSorted = rank(false);
+  const rankedPool = ownedMoodBoost ? rank(true) : rawSorted;
   if (scoreTrace) {
     rankedPool.forEach((item, index) => scoreRankStage(scoreTrace.rankByItemId, item.id).preDiversityRank = index + 1);
   }
@@ -196,7 +212,7 @@ export function scoreLibraryCandidates(
     diversifiedResults.forEach((item, index) => scoreRankStage(scoreTrace.rankByItemId, item.id).postDiversityRank = index + 1);
   }
   const results = orderRequestAttemptsAsFallback(diversifiedResults, intent);
-  if (ownedMoodBoost) {
+  if (boostedIds.size && rankedPool.some((item, index) => item !== rawSorted[index])) {
     const unboostedResults = orderRequestAttemptsAsFallback(
       diversifyRankedCandidates(rawSorted, intent, filters, watchContext, undefined, scoringContext),
       intent
@@ -204,7 +220,7 @@ export function scoreLibraryCandidates(
     const unboostedIndex = new Map(unboostedResults.map((item, index) => [item.id, index]));
     results.forEach((item, index) => {
       const unboosted = unboostedIndex.get(item.id);
-      if (unboosted !== undefined && index < unboosted && ownedMoodCandidate(item, intent, true)) item.rankAdjustment = "owned_within_2";
+      if (unboosted !== undefined && index < unboosted && boostedIds.has(item.id)) item.rankAdjustment = "owned_within_2";
     });
   }
   if (scoreTrace) {
@@ -282,6 +298,7 @@ function scoreItem(
   profile: ReturnType<typeof getPreferenceProfile>,
   context: ScoringContext,
   excludedFeatureTerms: Set<string>,
+  tone: ReturnType<typeof requestedTone>,
   traceByItemId?: Map<string, DeterministicScoreComputationTrace>
 ): ItemSummary | undefined {
   const inputs = createScoreInputs(item, allItems, intent, filters, reference, profile, context, excludedFeatureTerms);
@@ -303,6 +320,11 @@ function scoreItem(
   }
 
   const normalized = normalizeScoreState(state, intent);
+  if (tone && normalized.mood !== undefined) {
+    // Broad genre evidence alone can hit the generic mood cap. Explicit,
+    // synopsis-supported tone can use the rest of the existing 0–100 bucket.
+    normalized.mood = clamp(normalized.mood + storyToneAdjustment(item.summary, tone));
+  }
   const computation = weightedScore(normalized, profile, state.disqualified, Boolean(traceByItemId));
   let score = typeof computation === "number" ? computation : computation.deterministicScore;
   if ((context.rankingExperiments?.boundedPersonalization || context.rankingExperiments?.personalizationAudit) && !state.disqualified) {
@@ -312,7 +334,7 @@ function scoreItem(
       ? { score } : scoreItem(item, allItems, intent, filters, reference, profile, {
       ...context, preferenceWeights: undefined, feelProfile: undefined, feelProfileAdjustment: undefined,
       rankingExperiments: { ...context.rankingExperiments, boundedPersonalization: false, personalizationAudit: false, groundedExplanations: false }
-    }, excludedFeatureTerms);
+    }, excludedFeatureTerms, tone);
     if (!neutral) return undefined;
     const proposedScore = score;
     if (context.rankingExperiments?.boundedPersonalization) score = Math.max(neutral.score - 8, Math.min(neutral.score + 8, score));
@@ -340,7 +362,7 @@ function scoreItem(
     score,
     scoreBreakdown: normalized,
     matchExplanation: context.rankingExperiments?.groundedExplanations && typeof computation !== "number"
-      ? contributionExplanation(item, { itemId: item.id, ...computation.trace }) : buildExplanation(item, state.reasons, normalized)
+      ? contributionExplanation(item, { itemId: item.id, ...computation.trace }) : catalogueExplanation(item, state.reasons, intent.softGenres)
   };
 }
 
@@ -722,18 +744,11 @@ function prefersInLibraryForMoodQuery(intent: RecommendationIntent, catalogue: r
   return /\b(?:vibe|vibes|mood|feel|feeling)\b/i.test(intent.query);
 }
 
-function ownedMoodCandidate(item: ItemSummary, intent: RecommendationIntent, ownedMoodBoost: boolean) {
-  return ownedMoodBoost && isInLibraryItem(item) && !queryPlausiblyNamesTitle(intent.query, item.title, item.year);
-}
-
-function moodLibrarySortScore(item: ItemSummary, intent: RecommendationIntent, ownedMoodBoost: boolean) {
-  if (!ownedMoodCandidate(item, intent, ownedMoodBoost)) return item.score;
-  return item.score + similarMoodRelevanceMargin;
-}
-
-function moodLibraryTie(item: ItemSummary, intent: RecommendationIntent, ownedMoodBoost: boolean) {
-  if (!ownedMoodBoost || queryPlausiblyNamesTitle(intent.query, item.title, item.year)) return 0;
-  return isInLibraryItem(item) ? 0 : 1;
+function directTitleQueryKey(intent: RecommendationIntent) {
+  const key = catalogueTitleKey(intent.query);
+  // Keep unquoted genre and mood searches relevance-led, even if a title shares the wording.
+  if ((intent.moods.length || intent.softGenres.length) && !isBareTitleLookup(intent.query) && !trailingTitleYear(key)) return "";
+  return key;
 }
 
 function applyMoodSignals({ intent, haystack, feature }: ScoreInputs, state: ScoreState) {
@@ -838,7 +853,7 @@ function applyExcludedFeatureSignals({ item, intent, haystack, genreText, people
   const wantsRomance = /\b(?:romance|romantic)\b/.test(query);
   const wantsDateNight = /\bdate\s+night\b/.test(query);
   const negatesRomanticDateNight = wantsDateNight && /\b(?:not|no|without|less)\s+(?:romance|romantic|sentimental|cheesy)\b/.test(query);
-  const wantsCozy = /\b(?:cozy|comfort|warm)\b/.test(query);
+  const wantsCozy = queryCues.has(/\b(?:cozy|comfort|warm)\b/i);
   const wantsTeenFriendly = /\b(?:teen|teens|teen-friendly|kids\s+are\s+in\s+the\s+room)\b/.test(query);
   const wantsFamilySafe =
     /\bkids\s+are\s+in\s+the\s+room\b/.test(query) ||
@@ -855,7 +870,7 @@ function applyExcludedFeatureSignals({ item, intent, haystack, genreText, people
     /\bnot\b.*\bconcert\b.*\bdocumentar(?:y|ies)\b/.test(query);
   const wantsDocumentary = /\b(?:documentary|documentaries|docs?|nonfiction|non-fiction)\b/.test(query) && !negatesDocumentaryFormat;
   const wantsMiniseries = /\b(?:miniseries|mini-series|limited\s+series|one-night|short\s+series)\b/.test(query);
-  const wantsCozyMystery = /\bcozy\s+mystery\b/.test(query);
+  const wantsCozyMystery = queryCues.has(/\bcozy\s+mystery\b/i);
   const wantsSingleEpisode =
     /\b(?:one\s+episode|episode\s+before\s+bed|bedtime\s+tv)\b/.test(query) ||
     (/\b(?:quick|lunch\s+break|lunch|no\s+commitment)\b/.test(query) && /\b(?:tv|episode|show)\b/.test(query));
@@ -948,7 +963,7 @@ function applyExcludedFeatureSignals({ item, intent, haystack, genreText, people
   const negatesScary = /\b(?:nothing|not|no|without|less)\s+(?:too\s+|actually\s+)?(?:scary|horror|gory|gore)\b/.test(query);
   const negatesIntensity = negatesScary || /\b(?:nothing|not|no|without|less)\s+(?:too\s+)?(?:intense|violent|violence|dark)\b/.test(query);
   const explicitlyNegatesGoreOrViolence = /\b(?:no|not|without|less|nothing)\s+(?:too\s+)?(?:gore|gory|violent|violence)\b/.test(query);
-  const wantsGentleSafety = /\b(?:light|gentle|cozy|comfort|family-safe|emotionally easy)\b/.test(query);
+  const wantsGentleSafety = queryCues.has(/\b(?:light|gentle|cozy|comfort|family-safe|emotionally easy)\b/i);
   const explicitlyWantsIntensity = /\b(?:horror|thriller|scary|violent|intense)\b/.test(query) && !negatesIntensity;
   const hardScarySignal = /\b(?:horror|scary|terror|frightening|haunted|ghost|ghostly|paranormal|supernatural|nightmare|violent|violence|gore|killer|serial killer|psychopath|abduct|kidnap|assassin|murder|kill|killed|death|dead|dies|harrowing|tragedy|dark secret)\b/.test(
     normalizedSignalText
@@ -2049,7 +2064,7 @@ function applyExcludedFeatureSignals({ item, intent, haystack, genreText, people
     }
   }
 
-  if (/\b(?:cozy|comfort|feel[-\s]?good|feelgood|gentle|warm|light|easy)\b/.test(query) && !explicitlyWantsIntensity) {
+  if (queryCues.has(/\b(?:cozy|comfort|feel[-\s]?good|feelgood|gentle|warm|light|easy)\b/i) && !explicitlyWantsIntensity) {
     const easyWatchHazard = /\b(?:kill|killed|murder|death|dead|dies|violent|violence|gore|war|battle|boxing|fight|assassin|serial killer|psychopath|kidnap|abduct|revenge|vengeance|harrowing|terror|nightmare|bleak|tragedy|grief|high stakes)\b/.test(
       normalizedHaystack
     );
@@ -3474,151 +3489,6 @@ function average(values: number[]) {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
-function buildExplanation(item: ItemDetail, reasons: string[], scores: ItemSummary["scoreBreakdown"]) {
-  const uniqueReasons = [...new Set(reasons.map(readableReason))].slice(0, 2);
-  const variant = hashString(`${item.id}|${item.title}`);
-  const explainedTerms = explanationTerms(uniqueReasons);
-  const reasonSentence = reasonLeadSentence(uniqueReasons, scores, variant);
-  const detailSentence = detailFitSentence(item, explainedTerms, variant + 1);
-  const finalSentence = availabilityPhrase(item.availabilityGroup) || runtimeShapeSentence(item, variant + 2);
-  return `${reasonSentence} ${detailSentence} ${finalSentence}`;
-}
-
-function reasonLeadSentence(uniqueReasons: string[], scores: ItemSummary["scoreBreakdown"], variant: number) {
-  if (uniqueReasons.length > 0) {
-    if (uniqueReasons.includes("a direct title match")) {
-      const otherReasons = uniqueReasons.filter((reason) => reason !== "a direct title match");
-      if (otherReasons.length > 0) {
-        const reasons = formatReasons(otherReasons);
-        return pickVariant(
-          [
-            `It has ${reasons} plus a direct title match.`,
-            `${capitalizeFirst(reasons)} and a direct title match make it easy to shortlist.`,
-            `The title hits directly, and ${reasons} gives it useful context.`
-          ],
-          variant
-        );
-      }
-      return pickVariant(
-        [
-          "The title hits directly, so it is worth checking against the rest of the fit.",
-          "A direct title match gets it into consideration.",
-          "The title match is the main signal."
-        ],
-        variant
-      );
-    }
-    const reasons = formatReasons(uniqueReasons);
-    return pickVariant(
-      [
-        `It matches on ${reasons}.`,
-        `${capitalizeFirst(reasons)} ${uniqueReasons.length === 1 ? "gives" : "give"} it a clear reason to be here.`,
-        `The strongest ${uniqueReasons.length === 1 ? "signal is" : "signals are"} ${reasons}.`,
-        `The fit starts with ${reasons}.`,
-        `${capitalizeFirst(reasons)} ${uniqueReasons.length === 1 ? "keeps" : "keep"} it in consideration.`
-      ],
-      variant
-    );
-  }
-  if ((scores?.quality ?? 0) > 75) {
-    return pickVariant(
-      [
-        "Mood, style, and quality markers put it in range.",
-        "The quality and style markers keep it competitive here.",
-        "Its broader mood and quality profile make it worth considering.",
-        "The available quality markers give it a credible place in this set.",
-        "Its mood and craft profile keep it near the top group."
-      ],
-      variant
-    );
-  }
-  return pickVariant(
-    [
-      "The available mood, style, and library metadata keep it in range.",
-      "Cached library details give it enough connection to consider.",
-      "Its stored metadata points near the requested feel.",
-      "The catalog record gives it a clear enough tie to this set.",
-      "Available library details keep it in the conversation."
-    ],
-    variant
-  );
-}
-
-function detailFitSentence(item: ItemDetail, explainedTerms: Set<string>, variant: number) {
-  return summaryTextureSentence(item, explainedTerms, variant) ?? genreFitSentence(item, explainedTerms, variant);
-}
-
-function summaryTextureSentence(item: ItemDetail, explainedTerms: Set<string>, variant: number) {
-  const text = normalizeFeatureKey(`${item.title} ${item.summary ?? ""}`);
-  if (!text) return undefined;
-  const options: string[] = [];
-  const hasExplained = (term: string) => explainedTerms.has(term);
-  const has = (pattern: RegExp) => pattern.test(text);
-
-  if (has(/\b(?:true story|real story|based on|biograph|historical)\b/)) options.push("The true-story angle gives it a grounded pull.");
-  if (has(/\b(?:surviv|expedition|climb|mountain|everest|disaster|stranded|wilderness)\b/)) options.push("The survival setup gives it immediate stakes.");
-  if (has(/\b(?:dog|canine)\b/) && has(/\b(?:race|journey|trail|team|companion|friend)\b/)) options.push("The human-and-dog hook adds a warm emotional pull.");
-  if (has(/\b(?:wilderness|wild|nature|solitude|journey|road|travel)\b/)) options.push("The journey setup gives it a reflective pull.");
-  if (has(/\b(?:treasure|heist|caper|quest|lost city|artifact)\b/)) options.push("The treasure-hunt setup keeps it playful and easy to read.");
-  if (has(/\b(?:crime|fugitive|outlaw|gangster|detective|investigation)\b/)) options.push("The crime thread adds a clear point of tension.");
-  if (has(/\b(?:friendship|family|father|mother|daughter|son|mentor|relationship)\b/)) options.push("The relationship hook gives it some warmth.");
-  if (!hasExplained("fantasy") && has(/\b(?:fantasy|magic|myth|legend|witch|dragon|fairy|supernatural)\b/)) options.push("The fantasy side makes it more mythic than grounded.");
-  if (!hasExplained("action") && has(/\b(?:action|chase|fight|battle|explosion|stunt)\b/)) options.push("The action side keeps it energetic.");
-  if (!hasExplained("comedy") && has(/\b(?:comedy|comic|funny|witty|joke|farce)\b/)) options.push("The comic edge keeps it lighter.");
-  if (!hasExplained("romance") && has(/\b(?:romance|romantic|love|date)\b/)) options.push("The romance thread gives it a softer pull.");
-  if (!hasExplained("drama") && has(/\b(?:drama|character|emotional|earnest)\b/)) options.push("The drama side adds a grounded, character-led pull.");
-
-  return options.length ? pickVariant(options, variant) : undefined;
-}
-
-function genreFitSentence(item: ItemDetail, explainedTerms: Set<string>, variant: number) {
-  if (item.genres.length === 0) {
-    return pickVariant(
-      [
-        "The cached details are enough to compare it with nearby picks.",
-        "The library record still gives enough context to judge the fit.",
-        "The available catalog cues give it a usable shape.",
-        "The stored details give it enough shape to evaluate.",
-        "The cached record keeps it comparable with the rest of the set."
-      ],
-      variant
-    );
-  }
-  const genre = item.genres.map((value) => value.toLowerCase()).find((value) => !explainedTerms.has(normalizeFeatureKey(value)));
-  if (!genre) {
-    return pickVariant(
-      [
-        "The supporting details add enough context to compare it with the rest.",
-        "The rest of the card gives a clear enough read before choosing.",
-        "The cached cues keep the pick easy to evaluate."
-      ],
-      variant
-    );
-  }
-  return genreTextureSentence(genre, variant);
-}
-
-function genreTextureSentence(genre: string, variant: number) {
-  const normalized = normalizeFeatureKey(genre);
-  const variants: Record<string, string[]> = {
-    action: ["The action side keeps it energetic.", "The action side gives it momentum.", "It should move with a little more urgency."],
-    adventure: ["The adventure side gives it scale and momentum.", "The journey angle keeps it active.", "It should have enough forward motion to stay engaging."],
-    animation: ["The animated side keeps the tone more stylized.", "The animation gives it a more expressive feel.", "The stylized presentation helps set it apart."],
-    comedy: ["The comic edge keeps it lighter.", "The comedy side should keep it easygoing.", "Its humor gives the pick some lift."],
-    crime: ["The crime thread adds a clear point of tension.", "The crime side gives it a sharper hook.", "The crime element keeps the stakes easy to grasp."],
-    documentary: ["The documentary side makes the appeal more direct.", "The nonfiction angle gives it a clearer real-world hook.", "The documentary frame keeps the pitch straightforward."],
-    drama: ["The drama side adds a grounded, character-led pull.", "The drama side should give it some emotional weight.", "The character focus keeps it from feeling purely mechanical."],
-    family: ["The family side makes it easier to share.", "The family angle keeps the tone more open.", "It should be easier to put in front of a mixed room."],
-    fantasy: ["The fantasy side makes it more mythic than grounded.", "The fantasy side gives it a bigger imaginative swing.", "Its heightened world gives the pick more color."],
-    horror: ["The horror side makes it a sharper, higher-friction pick.", "The horror angle raises the intensity.", "The scary side makes the choice more specific."],
-    mystery: ["The mystery side adds a clear question to follow.", "The mystery angle gives it some pull.", "The mystery thread should keep attention on the next reveal."],
-    romance: ["The romance thread gives it a softer pull.", "The romance side adds a warmer emotional hook.", "The relationship angle gives it a gentler center."],
-    "science fiction": ["The sci-fi side gives it a more speculative edge.", "The sci-fi angle makes the world feel bigger.", "The speculative side adds a different kind of hook."],
-    thriller: ["The thriller side adds pressure.", "The thriller angle should keep it taut.", "The suspense side makes it a more focused choice."]
-  };
-  return pickVariant(variants[normalized] ?? [`The ${genre} side adds another useful signal.`], variant);
-}
-
 function learnedPreferenceScore(item: ItemDetail, feature: { moodTerms: string[]; toneTerms: string[]; watchabilityTerms: string[] } | undefined, weights: Map<string, number> | undefined) {
   if (!weights?.size) return 50;
   const keys = [
@@ -3734,41 +3604,6 @@ function extractExcludedFeatureTerms(query: string) {
     add("horror", "scary", "violent", "dread", "intense", "high friction", "nightmare", "supernatural");
   }
   return terms;
-}
-
-function readableReason(reason: string) {
-  return reason
-    .replace(/^title fit for "(.+)"$/i, "a direct title match")
-    .replace(/^(.+) genre fit$/i, "$1 style")
-    .replace(/^(.+) genre$/i, "$1 style")
-    .replace(/^(.+) person metadata$/i, 'people metadata matching "$1"');
-}
-
-function explanationTerms(reasons: string[]) {
-  const text = reasons.map(normalizeFeatureKey).join(" ");
-  return new Set(
-    [
-      "action",
-      "adventure",
-      "animation",
-      "comedy",
-      "crime",
-      "documentary",
-      "drama",
-      "family",
-      "fantasy",
-      "horror",
-      "mystery",
-      "romance",
-      "science fiction",
-      "thriller"
-    ].filter((term) => text.includes(term))
-  );
-}
-
-function formatReasons(reasons: string[]) {
-  if (reasons.length <= 1) return reasons[0] ?? "the available metadata";
-  return `${reasons.slice(0, -1).join(", ")} and ${reasons[reasons.length - 1]}`;
 }
 
 function diversifyRankedCandidates(
@@ -3947,76 +3782,8 @@ function runtimeBucket(item: ItemSummary) {
   return term ? "runtime:" + term.replaceAll(" ", "-") : undefined;
 }
 
-function availabilityPhrase(group: AvailabilityGroup) {
-  if (group === "available_in_plex") return "";
-  if (group === "not_in_plex_requestable") return "Not in Plex yet, but it appears requestable.";
-  if (group === "already_requested") return "It already has Seerr request activity.";
-  if (group === "partially_available") return "Only partially available; check Plex and Seerr.";
-  return "No local or request status is cached yet.";
-}
-
-function runtimeShapeSentence(item: ItemDetail, variant = 0) {
-  if (!item.runtimeMinutes) {
-    return pickVariant(
-      [
-        "The card still gives enough context to judge before opening.",
-        "There is enough here to compare it with nearby picks.",
-        "The available details make it easy to size up quickly."
-      ],
-      variant
-    );
-  }
-  if (item.mediaType === "tv") {
-    return "Series length and completion are not established by the recorded duration.";
-  }
-  if (item.runtimeMinutes <= 95) {
-    return pickVariant(
-      [
-        "Shorter length makes it easy to choose tonight.",
-        "It should be easy to say yes to tonight.",
-        "The leaner commitment keeps it approachable."
-      ],
-      variant
-    );
-  }
-  if (item.runtimeMinutes <= 125) {
-    return pickVariant(
-      [
-        "It is a straightforward choice for a regular movie night.",
-        "The length should feel familiar and easy to choose.",
-        "The commitment stays in an easy middle range."
-      ],
-      variant
-    );
-  }
-  return pickVariant(
-    [
-      "The longer length suits a night with more room.",
-      "It fits better when you want the story to stretch out.",
-      "The bigger commitment works best when you want something more substantial."
-    ],
-    variant
-  );
-}
-
 function clamp(value: number) {
   return Math.max(0, Math.min(100, Math.round(value)));
-}
-
-function pickVariant(values: string[], seed: number) {
-  return values[Math.abs(seed) % values.length] ?? values[0];
-}
-
-function capitalizeFirst(value: string) {
-  return value ? `${value.charAt(0).toUpperCase()}${value.slice(1)}` : value;
-}
-
-function hashString(value: string) {
-  let hash = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
-  }
-  return hash;
 }
 
 function normalizeQueryBucket(value: number, strongEvidence: boolean) {

@@ -1,7 +1,7 @@
-import { applyRuntimeRange, describeRuntimeRange, extractRuntimeRange } from "../shared/runtime";
+import { describeRuntimeRange, parseMediaConstraints } from "../shared/runtime";
 import { requestAttemptDirective } from "../shared/requestAttemptIntent";
 import { maxSearchResultLimit as sharedMaxSearchResultLimit } from "../shared/types";
-import type { MediaType, SearchFilters, WatchContext, WatchContextSource } from "../shared/types";
+import type { SearchFilters, WatchContext, WatchContextSource } from "../shared/types";
 import { inferWatchContext } from "../shared/watchContext";
 
 export const maxSearchQueryLength = 2000;
@@ -27,9 +27,6 @@ const numberWords: Record<string, number> = {
 };
 
 type AvailabilityScope = "plex" | "plex-seerr" | "verified-requestable";
-
-const singularTvNounPattern =
-  /\b(?:a|an|one|another)\s+(?:(?!(?:request|result|list|option|title)s?\b|(?:and|but|then|only|just|please|actually)\b)[a-z0-9'-]+\s+){0,3}show\b/;
 
 export interface ChatCriteria {
   query: string;
@@ -66,23 +63,24 @@ export function deriveChatCriteria(
   let watchContextSource: WatchContextSource = currentContextPicked ? "explicit" : "inferred";
   const requestAttempt = requestAttemptDirective(prompt);
 
-  const mediaTypes = extractMediaTypes(normalized);
-  if (mediaTypes) {
-    filters.mediaTypes = mediaTypes;
-    applied.push(mediaTypes.length === 2 ? "movies and TV" : mediaTypes[0] === "movie" ? "movies" : "TV series");
+  // Saved conversations replay the same sequence of refinements as live chat.
+  let formatLabel: string | undefined;
+  let runtimeLabel: string | undefined;
+  for (const segment of normalized.split(/\bfollow-up refinement:\s*/i)) {
+    const { mediaTypes, runtime, clearRuntime } = parseMediaConstraints(segment, filters.mediaTypes);
+    if (mediaTypes) {
+      filters.mediaTypes = mediaTypes;
+      formatLabel = mediaTypes.length === 2 ? "movies and TV" : mediaTypes[0] === "movie" ? "movies" : "TV series";
+    }
+    if (runtime || clearRuntime) {
+      delete filters.minRuntimeMinutes;
+      delete filters.maxRuntimeMinutes;
+      if (runtime) Object.assign(filters, runtime);
+      runtimeLabel = runtime ? describeRuntimeRange(runtime) : "any runtime";
+    }
   }
-
-  const runtime = extractRuntimeRange(normalized, mediaTypes ?? filters.mediaTypes);
-  if (runtime) {
-    const runtimeFilters = applyRuntimeRange(filters, runtime);
-    filters.minRuntimeMinutes = runtimeFilters.minRuntimeMinutes;
-    filters.maxRuntimeMinutes = runtimeFilters.maxRuntimeMinutes;
-    applied.push(describeRuntimeRange(runtime));
-  } else if (/\b(any runtime|no runtime|clear runtime)\b/.test(normalized)) {
-    delete filters.minRuntimeMinutes;
-    delete filters.maxRuntimeMinutes;
-    applied.push("any runtime");
-  }
+  if (formatLabel) applied.push(formatLabel);
+  if (runtimeLabel) applied.push(runtimeLabel);
 
   const availability = extractAvailability(normalized);
   if (requestAttempt === "attempt") {
@@ -159,6 +157,19 @@ export function settledWatchContext(
   return { watchContext: appliedContext, picked: false };
 }
 
+// An omitted filter allows the server to infer it again from the original sentence.
+// Use the same clear directives as a typed refinement when a viewer removes a bound.
+export function withClearedControls(query: string, previous: SearchFilters, next: SearchFilters) {
+  const clears: string[] = [];
+  if ((previous.maxRuntimeMinutes && !next.maxRuntimeMinutes) || (previous.minRuntimeMinutes && !next.minRuntimeMinutes)) {
+    clears.push("any runtime");
+  }
+  if (previous.mediaTypes?.length === 1 && !next.mediaTypes?.length) clears.push("movies and TV");
+  if (previous.availability?.length && !next.availability?.length) clears.push("any availability");
+  if (previous.excludedGenres?.length && !next.excludedGenres?.length) clears.push("any genre");
+  return clears.length ? buildConversationQuery(clears.join(", "), query) : query;
+}
+
 export function buildConversationQuery(prompt: string, previousQuery: string) {
   const trimmedPrompt = prompt.trim();
   const trimmedPrevious = previousQuery.trim();
@@ -168,15 +179,6 @@ export function buildConversationQuery(prompt: string, previousQuery: string) {
   const previousBudget = maxSearchQueryLength - suffix.length;
   if (previousBudget <= 0) return trimmedPrompt.slice(0, maxSearchQueryLength);
   return `${trimmedPrevious.slice(0, previousBudget)}${suffix}`;
-}
-
-function extractMediaTypes(normalized: string): MediaType[] | undefined {
-  const wantsMovie = /\b(movies?|films?)\b/.test(normalized);
-  const wantsTv = /\b(tv|television|shows|series)\b/.test(normalized) || singularTvNounPattern.test(normalized);
-  if (wantsMovie && wantsTv) return ["movie", "tv"];
-  if (wantsMovie) return ["movie"];
-  if (wantsTv) return ["tv"];
-  return undefined;
 }
 
 function extractAvailability(normalized: string): AvailabilityScope | undefined {

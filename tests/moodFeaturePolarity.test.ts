@@ -90,7 +90,7 @@ describe("mood-index retrieval does not invert negative preferences", () => {
     expect(keys).not.toContain("mood:romantic");
     expect(keys).toContain("mood:weird");
     expect(input).toEqual(before);
-    expect(input.hardFilters.maxRuntimeMinutes).toBe(120);
+    expect(input.hardFilters.maxRuntimeMinutes).toBe(119);
   });
 
   it("does not restore retired genre exclusions after an explicit clear", () => {

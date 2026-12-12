@@ -1,6 +1,7 @@
 import type { ViewingIntent } from "./viewingIntent";
 import type { AvailabilityGroup, MediaType, SearchFilters } from "../../shared/types";
-import { applyRuntimeRange, extractExplicitRuntimeRange, extractRuntimeRange } from "../../shared/runtime";
+import { parseMediaConstraints } from "../../shared/runtime";
+import { createQueryCueMatcher } from "./queryCuePolarity";
 import { hasRequestAttemptIntent, requestAttemptDirective } from "../../shared/requestAttemptIntent";
 
 export interface RecommendationIntent {
@@ -16,9 +17,6 @@ export interface RecommendationIntent {
   wantsRequestOptions: boolean;
   wantsRequestAttempt: boolean;
 }
-
-const singularTvNounPattern =
-  /\b(?:a|an|one|another)\s+(?:(?!(?:request|result|list|option|title)s?\b|(?:and|but|then|only|just|please|actually)\b)[a-z0-9'-]+\s+){0,3}show\b/;
 
 const genreTerms: Record<string, string> = {
   action: "Action",
@@ -116,6 +114,7 @@ const moodTerms = new Set([
   "comfort",
   "easy",
   "quick",
+  "quiet",
   "background",
   "low-commitment",
   "dark",
@@ -151,7 +150,7 @@ const simpleQueryFillers = new Set([
 
 // These mood words also imply a runtime or attention constraint the model often
 // adds and the deterministic parser does not. Keep them on the model path.
-const simpleQueryExcludedMoods = new Set(["quick", "short", "easy", "long", "low-commitment", "background"]);
+const simpleQueryExcludedMoods = new Set(["quick", "quiet", "short", "easy", "long", "low-commitment", "background"]);
 
 export function isSimpleRecommendationQuery(query: string) {
   const normalized = query.toLowerCase().replace(/[’‘]/g, "'").replace(/,/g, " ").replace(/\s+/g, " ").trim();
@@ -214,11 +213,11 @@ export function parseRecommendationIntent(query: string): RecommendationIntent {
     };
     // A marked refinement replaces only the facet it explicitly changes.
     // Undefined own properties preserve an explicit clear through AI merging.
-    if (parsed.minRuntimeMinutes !== undefined || parsed.maxRuntimeMinutes !== undefined || /\b(?:any|no|clear)\s+runtime\b/.test(normalized)) {
+    if ("minRuntimeMinutes" in parsed || "maxRuntimeMinutes" in parsed) {
       hardFilters.minRuntimeMinutes = parsed.minRuntimeMinutes;
       hardFilters.maxRuntimeMinutes = parsed.maxRuntimeMinutes;
     }
-    if (parsed.minYear !== undefined || parsed.maxYear !== undefined) {
+    if (parsed.minYear !== undefined || parsed.maxYear !== undefined || /\b(?:any|clear|all)\s+(?:release\s+)?years?\b/.test(normalized)) {
       hardFilters.minYear = parsed.minYear;
       hardFilters.maxYear = parsed.maxYear;
     }
@@ -249,20 +248,16 @@ function parseSingleRecommendationIntent(query: string, inheritedMediaTypes?: Me
   const excludedGenres = extractExcludedGenres(normalized);
   const excludedTerms = new Set(negatedGenrePatterns.filter((entry) => excludedGenres.includes(entry.genre)).flatMap((entry) => entry.terms));
   const excludedFeatureTerms = extractNegatedFeatureTerms(normalized);
+  if (normalized.includes("quiet") && !createQueryCueMatcher(normalized).has(/\bquiet\b/i)) excludedFeatureTerms.add("quiet");
   const terms = tokenize(query).filter((term) => !excludedTerms.has(term) && !excludedFeatureTerms.has(term));
   const hardFilters: SearchFilters = {};
-  const mediaTypes: MediaType[] = [];
-
-  const hasTvMediaIntent =
-    /\b(?:tv(?![-\s]?(?:ma|14|pg|g|y7|y)\b)|television|series|shows|episodes?|seasons?|single-season|miniseries|mini-series)\b/.test(normalized) ||
-    singularTvNounPattern.test(normalized);
-  const negatesMovie = /\b(?:not|no|without|less)\s+(?:a\s+)?(?:movies?|films?)\b/.test(normalized);
-  const negatesTv =
-    /\b(?:not|no|without|less)\s+(?:a\s+)?(?:tv(?![-\s]?(?:ma|14|pg|g|y7|y)\b)|television|series|shows|seasons?|miniseries)\b/.test(normalized) ||
-    /\b(?:not|no|without|less)\s+(?:animated|animation|anime|cartoon|tv|television)\s+(?:series|shows?)\b/.test(normalized);
-  if (/\b(movies?|films?)\b/.test(normalized) && !negatesMovie) mediaTypes.push("movie");
-  if (hasTvMediaIntent && !negatesTv) mediaTypes.push("tv");
-  if (mediaTypes.length) hardFilters.mediaTypes = [...new Set(mediaTypes)];
+  const { mediaTypes, runtime, clearRuntime } = parseMediaConstraints(normalized, inheritedMediaTypes);
+  if (mediaTypes) hardFilters.mediaTypes = mediaTypes;
+  if (runtime) Object.assign(hardFilters, runtime);
+  if (clearRuntime) {
+    hardFilters.minRuntimeMinutes = undefined;
+    hardFilters.maxRuntimeMinutes = undefined;
+  }
   if (excludedGenres.length) hardFilters.excludedGenres = excludedGenres;
   const availability: AvailabilityGroup[] = wantsRequestAttempt
     ? ["not_in_plex_requestable", "unavailable"]
@@ -270,12 +265,6 @@ function parseSingleRecommendationIntent(query: string, inheritedMediaTypes?: Me
   if (availability.length) hardFilters.availability = availability;
   const yearRange = extractYearRange(normalized);
   if (yearRange) Object.assign(hardFilters, yearRange);
-  const runtimeMediaTypes = hardFilters.mediaTypes ?? inheritedMediaTypes;
-  const runtimeRange = extractExplicitRuntimeRange(normalized) ?? extractImpliedRuntimeRange(normalized, runtimeMediaTypes) ?? extractRuntimeRange(normalized, runtimeMediaTypes);
-  if (runtimeRange && !hardFilters.mediaTypes?.length && !inheritedMediaTypes?.length && !hasTvMediaIntent) {
-    hardFilters.mediaTypes = ["movie"];
-  }
-  if (runtimeRange) Object.assign(hardFilters, applyRuntimeRange(hardFilters, runtimeRange));
 
   return {
     query,
@@ -326,9 +315,15 @@ export function tokenize(value: string) {
 }
 
 export function extractReferenceTitle(query: string) {
-  const match = query.match(/\blike\s+(.+?)(?:[.;,]|\s+that\b|\s+less\s+like|\s+more\s+like|\s+but|\s+under|\s+for|\s+with|$)/i);
-  const title = match?.[1]?.replace(/\s+and\s+.+$/i, "").replace(/[.;,]+$/g, "").trim();
-  return title || undefined;
+  const references = /\blike\s+(.+?)(?=[.;,\n]|\s+that\b|\s+(?:less|more)\s+like\b|\s+(?:but|under|for|with)\b|$)/gi;
+  for (const match of query.matchAll(references)) {
+    // The scorer rewards similarities to a reference. A "less like" example
+    // belongs only in the negative feedback list.
+    if (/\b(?:less|not|nothing|never|don['’]?t|doesn['’]?t|isn['’]?t)\s+$/i.test(query.slice(0, match.index))) continue;
+    const title = match[1].replace(/\s+and\s+.+$/i, "").trim();
+    if (title) return title;
+  }
+  return undefined;
 }
 
 function extractExcludedGenres(normalized: string) {
@@ -381,50 +376,55 @@ function extractAvailabilityGroups(normalized: string): AvailabilityGroup[] {
   return [];
 }
 
+// A single inclusive release window cannot represent excluded years. Ignore
+// that occurrence without discarding a separate, positive release constraint.
+function isReleaseYearContext(prefix: string) {
+  const context = prefix.trimEnd().replace(/\b(?:in|from|during|around|between)(?:\s+the)?$/, "").trimEnd();
+  if (/\b(?:set|(?:takes?|taking)\s+place)$/.test(context)) return false;
+  const qualifier = context.replace(/\b(?:released|made|produced|premiered)$/, "").trimEnd();
+  return !/\b(?:no|not|never|nothing|without|avoid|exclude|excluding|except)(?:\s+(?:anything|movies?|films?|shows?|series|releases?))?$/.test(qualifier);
+}
+
 function extractYearRange(normalized: string): Pick<SearchFilters, "minYear" | "maxYear"> | undefined {
   const range: Pick<SearchFilters, "minYear" | "maxYear"> = {};
   const atLeast = (year: number) => range.minYear = Math.max(range.minYear ?? year, year);
   const atMost = (year: number) => range.maxYear = Math.min(range.maxYear ?? year, year);
-  if (/\b(?:90s|1990s|nineties)\b/.test(normalized)) {
+  const dates = (pattern: RegExp) => [...normalized.matchAll(pattern)].filter((match) => isReleaseYearContext(normalized.slice(0, match.index)));
+  if (dates(/\b(?:90s|1990s|nineties)\b/g).length) {
     atLeast(1990);
     atMost(1999);
-  } else if (/\b(?:80s|1980s|eighties)\b/.test(normalized)) {
+  } else if (dates(/\b(?:80s|1980s|eighties)\b/g).length) {
     atLeast(1980);
     atMost(1989);
   }
   const currentYear = new Date().getFullYear();
-  if (/\b(?:recent|last\s+few\s+years)\b/.test(normalized)) atLeast(currentYear - 5);
-  for (const newer of normalized.matchAll(/\b((?:19|20)\d{2})\s*(?:or\s+(?:newer|later)|and\s+(?:newer|later)|\+)\b/g)) {
+  if (dates(/\b(?:recent|last\s+few\s+years)\b/g).length) atLeast(currentYear - 5);
+  // A bare year can be part of a title or a story setting. Require explicit
+  // release wording, a bounded interval or an unambiguous comparison.
+  for (const exact of dates(/\breleased\s+in\s+((?:19|20)\d{2})\b/g)) {
+    const suffix = normalized.slice(exact.index + exact[0].length);
+    if (/^\s*(?:[-–—+]|(?:to|through|onwards?)\b|(?:or|and)\s+(?:newer|later|older|earlier|\d{4})\b)/.test(suffix)) continue;
+    atLeast(Number(exact[1]));
+    atMost(Number(exact[1]));
+  }
+  for (const span of dates(/\b(between\s+)?((?:19|20)\d{2})\s*(-|–|—|to|through|and)\s*((?:19|20)\d{2})\b/g)) {
+    if (span[3] === "and" && !span[1]) continue;
+    atLeast(Number(span[2]));
+    atMost(Number(span[4]));
+  }
+  for (const newer of dates(/\b((?:19|20)\d{2})(?:\s+(?:(?:or|and)\s+(?:newer|later)|onwards?)\b|\+(?!\w))/g)) {
     atLeast(Number(newer[1]));
   }
-  for (const since of normalized.matchAll(/\b(since|after)\s+((?:19|20)\d{2})\b/g)) {
+  for (const older of dates(/\b((?:19|20)\d{2})\s+(?:or|and)\s+(?:older|earlier)\b/g)) {
+    atMost(Number(older[1]));
+  }
+  for (const since of dates(/\b(since|after)\s+((?:19|20)\d{2})\b/g)) {
     atLeast(Number(since[2]) + (since[1] === "after" ? 1 : 0));
   }
-  for (const before of normalized.matchAll(/\b(?:before|pre[-\s]?)\s*((?:19|20)\d{2})\b/g)) {
+  for (const before of dates(/\b(?:before|pre[-\s]?)\s*((?:19|20)\d{2})\b/g)) {
     atMost(Number(before[1]) - 1);
   }
   return Object.keys(range).length ? range : undefined;
-}
-
-function extractImpliedRuntimeRange(normalized: string, mediaTypes?: MediaType[]) {
-  const isTvIntent = mediaTypes?.includes("tv") || /\b(?:tv|series|shows?|episodes?|miniseries|mini-series)\b/.test(normalized);
-  if (!isTvIntent) return undefined;
-  if (/\b(?:quick|lunch\s+break|lunch)\b.*\b(?:tv|episode|show)\b|\b(?:tv|episode|show)\b.*\b(?:quick|lunch\s+break|lunch)\b/.test(normalized)) {
-    return { maxRuntimeMinutes: 35 };
-  }
-  if (/\b(?:one\s+episode|episode\s+before\s+bed|bedtime\s+tv)\b/.test(normalized)) {
-    return { maxRuntimeMinutes: 45 };
-  }
-  if (/\bshort\b.*\b(?:comedy|sitcom)\b.*\bseries\b|\bshort\b.*\bseries\b.*\b(?:comedy|sitcom)\b/.test(normalized)) {
-    return { maxRuntimeMinutes: 45 };
-  }
-  if (/\b(?:complete\s+short\s+series|short\s+complete\s+series)\b/.test(normalized)) {
-    return { maxRuntimeMinutes: 45 };
-  }
-  if (/\bshort\b.*\b(?:tv|series|show|miniseries|mini-series)\b|\b(?:tv|series|show|miniseries|mini-series)\b.*\bshort\b/.test(normalized)) {
-    return { maxRuntimeMinutes: 75 };
-  }
-  return undefined;
 }
 
 function extractNegatedFeatureTerms(normalized: string) {

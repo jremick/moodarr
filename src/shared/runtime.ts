@@ -1,4 +1,5 @@
 import type { MediaType, SearchFilters } from "./types";
+import { maskQuotedTitles, parseMediaTypeIntent } from "./mediaTypeIntent";
 
 export interface RuntimeRange {
   minRuntimeMinutes?: number;
@@ -29,42 +30,88 @@ const numberWords: Record<string, number> = {
 
 const amountPattern = "(\\d+(?:\\.\\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|twenty-five|thirty|forty|fifty|ninety)";
 const unitPattern = "(hours?|hrs?|hr|h|minutes?|mins?|min|m)";
+const compoundDuration = new RegExp(`\\b${amountPattern}\\s*(?:hours?|hrs?|h)\\s*(?:and\\s+)?${amountPattern}\\s*(?:minutes?|mins?|m)\\b`, "g");
+
+/** A runtime alone defaults to movies only when no format was already chosen. */
+export function parseMediaConstraints(prompt: string, inheritedMediaTypes?: MediaType[]) {
+  const { mediaTypes, mentionsTv } = parseMediaTypeIntent(prompt);
+  const scope = mediaTypes ?? inheritedMediaTypes;
+  const runtime = extractRuntimeRange(prompt, scope);
+  const defaultMovie = runtime && !scope?.length && !mentionsTv;
+  return {
+    mediaTypes: defaultMovie ? ["movie" as const] : mediaTypes,
+    runtime,
+    clearRuntime: !runtime && /\b(?:any|no|clear)\s+runtime\b/i.test(maskQuotedTitles(prompt))
+  };
+}
 
 export function extractRuntimeRange(input: string, mediaTypes?: MediaType[]): RuntimeRange | undefined {
   const normalized = normalizeRuntimeText(input);
-  const range = extractExplicitRuntimeRange(normalized);
+  const range = explicitRuntimeRange(normalized);
   if (range) return range;
 
-  if (/\bshort\b/.test(normalized) && mediaTypes?.includes("tv")) return { maxRuntimeMinutes: 600 };
+  if (mediaTypes?.includes("tv")) {
+    if (/\b(?:quick|lunch)\b/.test(normalized) && /\b(?:tv|episodes?|shows?)\b/.test(normalized)) {
+      return { maxRuntimeMinutes: 35 };
+    }
+    if (/\b(?:one\s+episode|short\s+episodes?|episodes?\s+before\s+bed|bedtime\s+tv)\b/.test(normalized)) {
+      return { maxRuntimeMinutes: 45 };
+    }
+    if (/\bshort\b.*\b(?:comedy|sitcom)\b.*\bseries\b|\bshort\b.*\bseries\b.*\b(?:comedy|sitcom)\b/.test(normalized)) {
+      return { maxRuntimeMinutes: 45 };
+    }
+    if (/\b(?:complete\s+short\s+series|short\s+complete\s+series)\b/.test(normalized)) {
+      return { maxRuntimeMinutes: 45 };
+    }
+    if (/\bshort\b/.test(normalized) && /\b(?:tv|series|shows?|miniseries|mini-series)\b/.test(normalized)) {
+      return { maxRuntimeMinutes: 75 };
+    }
+    if (/\bshort\b/.test(normalized)) return { maxRuntimeMinutes: 600 };
+  }
   if (/\bshort\b/.test(normalized)) return { maxRuntimeMinutes: 95 };
   return undefined;
 }
 
 export function extractExplicitRuntimeRange(input: string): RuntimeRange | undefined {
-  const normalized = normalizeRuntimeText(input);
+  return explicitRuntimeRange(normalizeRuntimeText(input));
+}
+
+const maxInclusive = ["no more than", "no longer than", "not more than", "not longer than", "at most", "maximum", "max", "within", "up to"];
+const minInclusive = ["no less than", "no shorter than", "not less than", "not shorter than", "minimum", "min", "at least"];
+const maxStrict = ["less than", "shorter than", "under", "below"];
+const minStrict = ["more than", "longer than", "over", "above"];
+const boundPrefixes = [...maxInclusive, ...minInclusive, ...maxStrict, ...minStrict];
+const boundPattern = new RegExp(`\\b(${boundPrefixes.join("|")})\\s+${amountPattern}\\s*${unitPattern}\\b`, "g");
+const trailingBoundPattern = new RegExp(`\\b${amountPattern}\\s*${unitPattern}\\s+(maximum|max|or less|or under|or shorter|tops?|minimum|min|or more|or over|or longer)\\b`, "g");
+
+function explicitRuntimeRange(normalized: string): RuntimeRange | undefined {
   const range: RuntimeRange = {};
-  const atLeast = (minutes: number) => range.minRuntimeMinutes = Math.max(range.minRuntimeMinutes ?? minutes, minutes);
-  const atMost = (minutes: number) => range.maxRuntimeMinutes = Math.min(range.maxRuntimeMinutes ?? minutes, minutes);
+  // Both SQL and the scorer take inclusive integer bounds. Convert at the
+  // language boundary, rounding only after interpreting the comparison.
+  const atLeast = (minutes: number) => range.minRuntimeMinutes = Math.max(range.minRuntimeMinutes ?? 1, Math.ceil(minutes));
+  const atMost = (minutes: number) => range.maxRuntimeMinutes = Math.min(range.maxRuntimeMinutes ?? Infinity, Math.floor(minutes));
   for (const matched of matchRuntimeRanges(normalized)) {
     if (matched.minRuntimeMinutes) atLeast(matched.minRuntimeMinutes);
     if (matched.maxRuntimeMinutes) atMost(matched.maxRuntimeMinutes);
   }
-  const maxPrefixes = ["no more than", "less than", "shorter than", "under", "below", "maximum", "max", "within", "up to"];
-  const minPrefixes = ["no less than", "more than", "longer than", "over", "minimum", "min", "at least"];
-  // Match the whole prefix once: "no more than" must not also become the
-  // opposite "more than" constraint. Multiple explicit bounds intersect.
-  const boundPattern = new RegExp(`\\b(${[...maxPrefixes, ...minPrefixes].join("|")})\\s+${amountPattern}\\s*${unitPattern}\\b`, "g");
+  // Consume the entire expression so "no longer than" is a single upper bound.
   for (const match of normalized.matchAll(boundPattern)) {
     const minutes = parseRuntimeAmount(match[2], match[3]);
     if (!minutes) continue;
-    if (maxPrefixes.includes(match[1])) atMost(minutes);
+    if (maxStrict.includes(match[1])) atMost(Math.ceil(minutes) - 1);
+    else if (minStrict.includes(match[1])) atLeast(Math.floor(minutes) + 1);
+    else if (maxInclusive.includes(match[1])) atMost(minutes);
     else atLeast(minutes);
   }
-  const postpositiveMaxPattern = new RegExp(`\\b${amountPattern}\\s*${unitPattern}\\s+(?:maximum|max|or\\s+less|or\\s+under|tops?)\\b`, "g");
-  for (const match of normalized.matchAll(postpositiveMaxPattern)) {
+  for (const match of normalized.matchAll(trailingBoundPattern)) {
     const minutes = parseRuntimeAmount(match[1], match[2]);
-    if (minutes) atMost(minutes);
+    if (!minutes) continue;
+    if (/^(?:minimum|min|or more|or over|or longer)$/.test(match[3])) atLeast(minutes);
+    else atMost(minutes);
   }
+  // The API accepts positive minutes only. A cap below one minute has no
+  // eligible whole-minute duration, represented by an empty intersection.
+  if (range.maxRuntimeMinutes === 0) return { minRuntimeMinutes: 2, maxRuntimeMinutes: 1 };
   // Keep an impossible intersection intact; eligibility must return no match.
   return Object.keys(range).length ? range : undefined;
 }
@@ -88,9 +135,10 @@ export function clearRuntimeRange(filters: SearchFilters) {
 export function describeRuntimeRange(filters: RuntimeRange) {
   const min = filters.minRuntimeMinutes;
   const max = filters.maxRuntimeMinutes;
+  if (min && max && min > max) return "no matching duration";
   if (min && max) return `${min}-${max} min`;
-  if (max) return max >= 300 ? "short series" : `under ${max} min`;
-  if (min) return `over ${min} min`;
+  if (max) return `${max} min max`;
+  if (min) return `at least ${min} min`;
   return "any length";
 }
 
@@ -108,14 +156,23 @@ function parseRuntimeAmount(amount: string | undefined, unit: string | undefined
   const numeric = Number(amount);
   const value = Number.isFinite(numeric) ? numeric : numberWords[amount];
   if (!value) return undefined;
-  return Math.round(unit.startsWith("h") ? value * 60 : value);
+  return unit.startsWith("h") ? value * 60 : value;
 }
 
 function normalizeRuntimeText(value: string) {
-  return value
+  return maskQuotedTitles(value)
     .toLowerCase()
+    .replace(/\s+/g, " ")
     .replace(/\bfeel good\b/g, "feel-good")
     .replace(/\btwo hours?\b/g, "2 hours")
-    .replace(/\bone hour\b/g, "1 hour")
-    .replace(/\btwenty five\b/g, "twenty-five");
+    .replace(/\b(?:one|an) hour\b/g, "1 hour")
+    .replace(/\btwenty five\b/g, "twenty-five")
+    .replace(/\b(hours?) and a half\b/g, "$1 30 minutes")
+    .replace(compoundDuration, (span, hours: string, minutes: string, index: number, text: string) => {
+      // "Between one hour and 90 minutes" is a range, not a single duration.
+      if (/\bbetween\s+$/.test(text.slice(0, index))) return span;
+      const whole = parseRuntimeAmount(hours, "h");
+      const extra = parseRuntimeAmount(minutes, "m");
+      return whole && extra ? `${whole + extra} minutes` : span;
+    });
 }

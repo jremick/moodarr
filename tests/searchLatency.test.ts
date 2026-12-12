@@ -662,7 +662,7 @@ describe("recommendation engine search latency", () => {
     const parser: BriefParser = {
       parse: vi.fn(async (input) => {
         expect(input.query).toBe("movies under 90 minutes");
-        expect(input.deterministicIntent.hardFilters.maxRuntimeMinutes).toBe(90);
+        expect(input.deterministicIntent.hardFilters.maxRuntimeMinutes).toBe(89);
         return { usedAi: false };
       })
     };
@@ -672,7 +672,7 @@ describe("recommendation engine search latency", () => {
     await engine.recommend({ query: "movies under ９０ minutes", resultLimit: 5, useAi: true });
 
     expect(raw.resolvedFilters.maxRuntimeMinutes).toBeUndefined();
-    expect(ascii.resolvedFilters.maxRuntimeMinutes).toBe(90);
+    expect(ascii.resolvedFilters.maxRuntimeMinutes).toBe(89);
     expect(parser.parse).toHaveBeenCalledOnce();
   });
 });

@@ -60,11 +60,11 @@ export function extractFeedbackTitles(query: string) {
 
 function extractTitleList(query: string, direction: "more" | "less") {
   const label = direction === "more" ? "more like" : "less like";
-  const pattern = new RegExp(`${label}\\s+(.+?)(?=(?:\\bmore like\\b|\\bless like\\b|$))`, "gi");
+  const pattern = new RegExp(`\\b${label}\\s+(.+?)(?=\\bmore like\\b|\\bless like\\b|[;\\n]|$)`, "gi");
   const titles: string[] = [];
   for (const match of query.matchAll(pattern)) {
-    const chunk = match[1]
-      ?.replace(/[.?!]+$/g, "")
+    const chunk = match[1].trim()
+      .replace(/[.?!]+$/g, "")
       .replace(/\s+instead$/i, "")
       .trim();
     if (!chunk) continue;

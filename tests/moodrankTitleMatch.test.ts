@@ -75,6 +75,32 @@ describe("mood query title matching", () => {
     expect(named.results[0]?.matchExplanation).toMatch(/direct title match|title hits directly/i);
   });
 
+  it("puts the named original ahead of a higher-scored sequel without inflating its score", () => {
+    const original = movie("Mirage Park", 1992, 20);
+    const sequel = movie("Mirage Park 2", 1998, 99);
+    const { results } = rankQuery([sequel, original], "Mirage Park");
+
+    expect(results.map((item) => item.title)).toEqual(["Mirage Park", "Mirage Park 2"]);
+    expect(results[0].score).toBeLessThan(results[1].score);
+    expect(rankQuery([original, sequel], "Mirage Park 2").results[0]?.title).toBe("Mirage Park 2");
+  });
+
+  it("keeps a release qualifier separate from a year in the title", () => {
+    const original = movie("Mirage 2000", 1975, 20);
+    const remake = movie("Mirage 2000", 2022, 99);
+
+    expect(rankQuery([remake, original], "Mirage 2000 (1975)").results[0]?.year).toBe(1975);
+    expect(rankQuery([original, remake], "Mirage 2000 (2022)").results[0]?.year).toBe(2022);
+  });
+
+  it("distinguishes a genre from a quoted title with the same name", () => {
+    const title = movie("Comedy", 1975, 20, "A tragic life story.", ["Drama"]);
+    const genre = movie("Lost Bicycle", 2012, 99, "A funny farce full of jokes.", ["Comedy"]);
+
+    expect(rankQuery([title, genre], "comedy").results[0]?.title).toBe("Lost Bicycle");
+    expect(rankQuery([title, genre], '"Comedy"').results[0]?.title).toBe("Comedy");
+  });
+
   it("keeps a distinctive title lookup such as Everest", () => {
     const everest: IngestMediaRecord = {
       mediaType: "movie",
@@ -455,6 +481,17 @@ describe("mood query title matching through /api/search", () => {
     return body;
   }
 
+  it("names a single result without implying a list of alternatives", async () => {
+    const response = await app.inject({
+      method: "POST", url: "/api/search", payload: { query: "Library Laugh 1", resultLimit: 1, useAi: false }
+    });
+    expect(response.statusCode).toBe(200);
+    const { results, summary } = response.json() as SearchResponse;
+    expect(results).toHaveLength(1);
+    expect(summary).toContain(`I’d start with ${results[0].title}.`);
+    expect(summary).not.toContain("starting points");
+  });
+
   function expectDirectTitle(body: SearchResponse, title: string, allowTie = false) {
     const ranked = body.results.map((item) => `${item.title} ${item.score}`).slice(0, 4).join(" | ");
     expect(body.results[0]?.title, ranked).toBe(title);
@@ -466,6 +503,26 @@ describe("mood query title matching through /api/search", () => {
     expect(gap, ranked).toBeGreaterThan(allowTie ? -1 : 0);
     expect(gap, ranked).toBeLessThan(2);
   }
+
+  it("retains distinct same-year titles whose accented letters differ", async () => {
+    const localDb = createDatabase(":memory:");
+    const repository = new MediaRepository(localDb);
+    repository.upsertMany([ownedComedy("Léon", 81), ownedComedy("Líon", 91)]);
+    const localApp = createApp({ config: searchConfig(), db: localDb });
+    try {
+      const response = await localApp.inject({
+        method: "POST",
+        url: "/api/search",
+        payload: { query: "light comedy", resultLimit: 20, useAi: false }
+      });
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as SearchResponse;
+      expect(body.results.map((item) => item.title)).toEqual(expect.arrayContaining(["Léon", "Líon"]));
+    } finally {
+      await localApp.close();
+      localDb.close();
+    }
+  });
 
   it("ranks a close owned comedy above Funny Adventure for the couple runtime phrasing", async () => {
     const body = await search("something funny, under 2 hours, for both of us", "group");

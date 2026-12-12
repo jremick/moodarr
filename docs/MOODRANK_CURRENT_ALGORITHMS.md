@@ -1,7 +1,7 @@
 # MoodRank Current Algorithms
 
 Status: living reference for the current recommendation pipeline.
-Last updated: 2026-09-20.
+Last updated: 2026-12-13.
 
 ## Purpose
 
@@ -108,6 +108,14 @@ The brief translates the user request into:
 
 Deterministic parsing owns obvious constraints. Optional AI parsing can enrich soft signals but cannot loosen hard filters silently.
 
+Finder and the server share media-type and runtime parsing. A complete exclusion such as `A comedy, no TV` selects movies. Quoted words and qualified phrases such as `no movies I’ve seen` do not force the opposite medium. `Short comedy series` limits episodes to 45 minutes.
+
+Runtime filters store inclusive whole-minute bounds. `Under`, `less than`, `shorter than` and `below` 90 minutes set a maximum of 89. `Over`, `more than` and `longer than` 90 minutes set a minimum of 91. `Up to`, `no longer than`, `no shorter than` and the manual controls include the stated boundary.
+
+Explicit release windows such as `between 2000 and 2010` intersect with other year limits in the same turn. A follow-up of `any year` clears the year limits. A `less like` example stays out of the positive title references. A failed search can be retried with its full query, while edits build on the last successful turn.
+
+For discovery, `cosy` and `cozy`, `humour` and `humor`, and common spellings of `sci-fi` and `lighthearted` share a search representation. Positive requests for a `rom-com` or `romcom` use the same signals as `romantic comedy`. Positive `feel good` and `feelgood` requests use `feel-good`. Moodarr keeps the viewer's text for display and preserves quoted phrases and recognized catalogue titles. The original request still supplies hard constraints.
+
 Current deterministic mood language includes recurring terms such as `cozy`, `light`, `weird`, `dark`, `tense`, `intense`, `suspenseful`, `low-commitment`, `easy`, and `background`.
 
 The parser now treats common negated genres and phrases such as `not horror`, `less horror`, `not too dark`, `not animated`, and `not comedy` as hard exclusions when the phrasing is explicit. Availability phrasing distinguishes Plex-only, requestable-only, and available-first-with-requestable-fallback prompts.
@@ -175,6 +183,12 @@ Each candidate receives independent score buckets:
 
 Hard filters are gates. An explicit minimum or maximum year rejects candidates whose year is unknown. Genres and mood words are soft unless the user explicitly makes them strict.
 
+For direct title searches, an eligible literal title or title plus year takes priority within its request tier before diversity. This changes the order without changing raw scores. Quoting a title distinguishes a lookup such as `"Comedy"` from a genre search. Final duplicate detection compares media type, year and normalized title, retaining Unicode letters, combining marks and numbers. Titles with no such characters fall back to item identity.
+
+An explicit playful or gritty tone can distinguish candidates within the same genre. The scorer checks for affirmative cues in the synopsis after removing credit boilerplate. A match adds 18 points to the normalized mood bucket and a contrasting cue subtracts 18. The adjustment applies after the generic mood cap of 88, within the 0–100 range. Absent or mixed evidence leaves the bucket unchanged. Genre weights and hard filters are unchanged.
+
+Default explanations open with a short description using listed genres and, when available, a specific tone or subject from the synopsis. The remaining sentences give supporting context and viewing information. A series duration alone cannot establish its total length. These explanations use local metadata and do not require a provider call.
+
 When a Feel Profile is supplied and the query contains a calibrated term, MoodRank builds a term-specific feature adjustment and scores each candidate against that adjustment. The profile bucket is centered as a bounded score delta, so high-confidence personal meanings can move close candidates while unprofiled searches keep the generic baseline.
 
 Learned profiles are stored in `feel_profile_terms` by `solo`/`group` context. Each term stores bounded feature weights, raw evidence counts, reliability-weighted positive/negative evidence, effective evidence, conflict score, confidence, and a profile version. The live engine loads the learned profile for the active watch context before deterministic scoring.
@@ -186,6 +200,8 @@ Profile influence is evidence-conditioned. Cold-start terms remain close to the 
 Source file: `src/server/recommendation/scoring.ts`
 
 MoodRank applies deterministic diversity pressure so broad prompts do not collapse into near-duplicate choices. Diversity pressure is lower for narrow reference-title prompts and higher for ambiguous mood prompts.
+
+A positive request for a quiet tone counts as a mood. It can draw on calm, gentle and low-conflict evidence without inferring a preference for slow pacing. For a request such as `quiet without a slow burn`, the first five matches keep their relevance order before the remaining candidates are diversified.
 
 Explicit negation, comparison, availability, and runtime prompts protect more of the score-ranked head before diversity pressure runs. This prevents diversity from pushing out the best hard-intent matches on narrow prompts such as `dark but not scary`.
 

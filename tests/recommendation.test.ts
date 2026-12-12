@@ -255,7 +255,7 @@ describe("recommendation intent", () => {
   it("separates hard filters from soft taste signals", () => {
     const intent = parseRecommendationIntent("funny fantasy movie under two hours");
 
-    expect(intent.hardFilters).toMatchObject({ mediaTypes: ["movie"], maxRuntimeMinutes: 120 });
+    expect(intent.hardFilters).toMatchObject({ mediaTypes: ["movie"], maxRuntimeMinutes: 119 });
     expect(intent.softGenres).toEqual(expect.arrayContaining(["Comedy", "Fantasy"]));
     expect(intent.moods).toContain("funny");
   });
@@ -382,7 +382,7 @@ describe("recommendation intent", () => {
 
     expect(requestableOnly.hardFilters).toMatchObject({
       mediaTypes: ["movie"],
-      maxRuntimeMinutes: 120,
+      maxRuntimeMinutes: 119,
       availability: ["not_in_plex_requestable"]
     });
     expect(requestableOnly.wantsRequestOptions).toBe(true);
@@ -431,7 +431,7 @@ describe("chat criteria", () => {
   it("keeps chat genre words as soft recommendation signals", () => {
     const criteria = deriveChatCriteria("fantasy movie under two hours", { availability: ["available_in_plex"] }, 20, "solo");
 
-    expect(criteria.filters).toMatchObject({ mediaTypes: ["movie"], maxRuntimeMinutes: 120, availability: ["available_in_plex"] });
+    expect(criteria.filters).toMatchObject({ mediaTypes: ["movie"], maxRuntimeMinutes: 119, availability: ["available_in_plex"] });
     expect(criteria.filters.genres).toBeUndefined();
   });
 
@@ -485,7 +485,7 @@ describe("chat criteria", () => {
     expect(attemptCriteria.filters.availability).toEqual(["not_in_plex_requestable", "unavailable"]);
     expect(merged).toMatchObject({
       mediaTypes: ["movie"],
-      maxRuntimeMinutes: 120,
+      maxRuntimeMinutes: 119,
       availability: ["available_in_plex", "not_in_plex_requestable", "already_requested", "partially_available"]
     });
     expect(merged.availability).not.toContain("unavailable");

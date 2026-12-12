@@ -12,6 +12,11 @@ interface CatalogueTitleLookup {
 
 const trailingYearPattern = /^(.*?)(?:\s*[([]\s*((?:19|20)\d{2})\s*[)\]]|\s+((?:19|20)\d{2}))\s*$/;
 
+/** Preserve distinct letters when comparing returned titles, including non-Latin scripts. */
+export function catalogueTitleKey(value: string) {
+  return value.toLowerCase().normalize("NFC").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+}
+
 /**
  * True when the query is only a catalogue title, or that title plus its year.
  * Extra viewing words keep the query available for phrase inference.

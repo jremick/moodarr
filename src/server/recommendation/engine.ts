@@ -38,7 +38,8 @@ import {
 } from "./tracing";
 import { recommendationEngineVersion } from "./version";
 import { resolveWatchContext } from "../../shared/watchContext";
-import { isNearExactCatalogueTitle } from "./catalogueTitleQuery";
+import { catalogueTitleKey, isNearExactCatalogueTitle } from "./catalogueTitleQuery";
+import { normalizeDiscoveryLanguage } from "./moodLanguage";
 import type { PlexWatchStateSource } from "../integrations/plexWatchState";
 import { summaryNamesDemotedTitle, suppressWatchedResults } from "./watchSuppression";
 
@@ -69,11 +70,18 @@ export class RecommendationEngine {
     const traceFlags = currentMoodRankTraceFlags();
     const captureScoreTrace = shouldWriteMoodRankTrace(traceFlags);
     const resultLimit = clampResultLimit(request.resultLimit);
+    const catalogueTitle = isNearExactCatalogueTitle(this.repository, request.query);
     const watchContext = resolveWatchContext(request.query, request.watchContext, {
-      catalogueTitle: isNearExactCatalogueTitle(this.repository, request.query),
+      catalogueTitle,
       source: request.watchContextSource
     });
     const rawIntent = parseRecommendationIntent(request.query);
+    const discoveryQuery = (query: string) => catalogueTitle ? query : normalizeDiscoveryLanguage(query);
+    const discoveryIntent = {
+      ...rawIntent,
+      query: discoveryQuery(rawIntent.query),
+      guardrailQuery: rawIntent.guardrailQuery && discoveryQuery(rawIntent.guardrailQuery)
+    };
     const prompt = briefPromptMaterial({
       query: request.query,
       watchContext,
@@ -99,6 +107,7 @@ export class RecommendationEngine {
       query: optimizedQuery.query || deterministicOptimizedQuery.query || request.query
     };
     const queryOptimized = effectiveRequest.query.trim() !== request.query.trim();
+    const discoveryRequest = { ...effectiveRequest, query: discoveryQuery(effectiveRequest.query) };
     let seerrAugmented = false;
     let catalogVerificationCount = 0;
     const allowSeerrDescriptiveContent = this.seerrClient.allowsDescriptiveContent?.() ?? true;
@@ -124,7 +133,7 @@ export class RecommendationEngine {
       signal: context.signal,
       cache: this.briefCache,
       compose: (parsed) => {
-        const composed = this.composeBrief(effectiveRequest, rawIntent, watchContext, resultLimit, parsed);
+        const composed = this.composeBrief(discoveryRequest, discoveryIntent, watchContext, resultLimit, parsed);
         if (!rankingExperiments.sharedIntent) return composed;
         const projected = projectViewingBrief(request.query, composed.brief, composed.intent, request.filters);
         return { ...composed, brief: projected.brief, intent: projected.intent, filters: projected.brief.hardFilters };
@@ -147,7 +156,7 @@ export class RecommendationEngine {
     }
     const resolvedBrief = searchLatency.resolved;
     const { brief, filters } = resolvedBrief;
-    const scoredRequest = { ...effectiveRequest, filters };
+    const scoredRequest = { ...discoveryRequest, filters };
     providerEmbeddingContext = searchLatency.retrieved.context.providerEmbeddingContext;
     const retrieve = async () => {
       const result = await retrieveWith(brief, context.signal);
@@ -769,16 +778,8 @@ function dedupeEquivalentResults(results: ItemSummary[]) {
 }
 
 function equivalentResultKey(item: ItemSummary) {
-  return `${item.mediaType}:${normalizeEquivalentTitle(item.title)}:${item.year ?? "unknown"}`;
-}
-
-function normalizeEquivalentTitle(title: string) {
-  return title
-    .toLowerCase()
-    .replace(/&/g, "and")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .replace(/\s+/g, " ");
+  const title = catalogueTitleKey(item.title.replace(/&/g, " and "));
+  return title ? `${item.mediaType}:${title}:${item.year ?? "unknown"}` : `id:${item.id}`;
 }
 
 function preferEquivalentResult(candidate: ItemSummary, current: ItemSummary) {
@@ -971,9 +972,9 @@ function buildSearchSummary(
     ? "Unchecked catalog matches are labelled as request attempts, not verified requestable titles."
     : results.some((item) => item.availabilityGroup !== "available_in_plex")
       ? "I’ll keep verified requestable options nearby when they carry the same feel."
-      : "The strongest starting points are already in Plex.";
+      : results.length === 1 ? "It’s available in Plex." : "The strongest starting points are already in Plex.";
   const lead = topTitles
-    ? `${topTitles} feel like the best first stops from this pass.`
+    ? `I’d start with ${topTitles}.`
     : "Recently watched titles stay behind the unwatched picks from this pass.";
   return `I’d steer this toward ${mood}. ${lead} ${availability}`;
 }

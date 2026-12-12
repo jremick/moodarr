@@ -26,6 +26,21 @@ function candidate(id: string, title: string, genres: string[], runtimeMinutes: 
 }
 
 describe("MoodRank score trace capture", () => {
+  it("protects quiet mood matches from diversity when the viewer specifies a pacing exclusion", () => {
+    const items = Array.from({ length: 8 }, (_, index) => ({
+      ...candidate(`movie:${index}`, `Evening ${index}`, index < 5 ? ["Drama"] : ["Comedy"], 94),
+      summary: index < 5 ? "A quiet portrait of neighbours sharing a garden." : "Easy stories of daily life."
+    }));
+    const ranked = scoreLibraryCandidates(items, "quiet, without a slow burn", {}, "solo", { captureScoreTrace: true });
+    expect(ranked.intent.moods).toContain("quiet");
+    expect(ranked.results.slice(0, 5).map((result) => result.id)).toEqual(items.slice(0, 5).map((item) => item.id));
+    for (const item of ranked.results.slice(0, 5)) {
+      expect(ranked.scoreTrace?.rankByItemId.get(item.id)?.diversity?.strategy).toBe("precision_protected");
+    }
+    const opposite = scoreLibraryCandidates(items, "lively, nothing quiet", {}, "solo");
+    expect(opposite.intent.moods).not.toContain("quiet");
+  });
+
   it("distinguishes the provider serialization cap from the larger rerank window", () => {
     const items = Array.from({ length: 125 }, (_, index) =>
       candidate(`movie:${index + 1}`, `Candidate ${index + 1}`, ["Drama"], 90)

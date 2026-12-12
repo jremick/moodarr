@@ -139,7 +139,7 @@ describe("actual engine experiment wiring", () => {
     const query = `${"a story about warm friendship ".repeat(24)}; under 90 minutes; not horror; in Plex`;
     const hidden = repository.list().find((item) => item.title === "Harbour Friends")!.id;
     const response = await engine.recommend({ query, useAi: false, feedbackContext: { hiddenItemIds: [hidden] } });
-    expect(response.resolvedFilters.maxRuntimeMinutes).toBe(90);
+    expect(response.resolvedFilters.maxRuntimeMinutes).toBe(89);
     expect(response.resolvedFilters.excludedGenres).toContain("Horror");
     expect(response.results.every((item) => item.runtimeMinutes! <= 90 && item.id !== hidden && !item.genres.includes("Horror"))).toBe(true);
   });
