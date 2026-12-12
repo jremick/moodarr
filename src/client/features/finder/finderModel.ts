@@ -1,6 +1,9 @@
 import { describeRuntimeRange } from "../../../shared/runtime";
+import type { AdminCapability } from "../../AdminAccessGate";
 import type {
+  AuthSessionResponse,
   AvailabilityGroup,
+  ConfigStatusResponse,
   ItemSummary,
   RefinementOption,
   SearchFilters,
@@ -17,7 +20,8 @@ const knownAvailabilityGroups: AvailabilityGroup[] = [
   "partially_available"
 ];
 
-const savedQueryStorageKey = "moodarr.savedQueries";
+// The old unscoped key has no reliable owner. Never read, move or overwrite it.
+const savedQueryStoragePrefix = "moodarr.savedQueries.v2.";
 const maxSavedQueries = 12;
 
 export type VoiceState = "idle" | "listening" | "unsupported";
@@ -81,15 +85,17 @@ export interface SpeechRecognitionLike {
 
 export type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
-export function describeAppliedCriteria(filters: SearchFilters, resultLimit: number, watchContext: WatchContext) {
-  const scopes: Record<AvailabilityScope, string> = { plex: "Plex only", "plex-seerr": "Plex + Seerr", "verified-requestable": "Verified requestable", "request-attempts": "Verified + unchecked" };
+export function describeAppliedCriteria(filters: SearchFilters, watchContext: WatchContext) {
+  const scopes: Record<AvailabilityScope, string> = { plex: "Plex only", "plex-seerr": "", "verified-requestable": "Verified requestable", "request-attempts": "Verified + unchecked" };
+  const { minYear, maxYear } = filters;
   return [
-    watchContext === "group" ? "Together" : "For me",
-    `${resultLimit} requested`,
-    filters.mediaTypes?.length === 1 ? (filters.mediaTypes[0] === "movie" ? "Movies" : "TV") : "Movies & TV",
-    filters.genres?.join(", ") || "Any genre",
+    watchContext === "group" ? "Together" : undefined,
+    filters.mediaTypes?.length === 1 ? (filters.mediaTypes[0] === "movie" ? "Movies" : "Series") : "Movies & series",
+    filters.genres?.join(", "),
     filters.excludedGenres?.length ? `Exclude ${filters.excludedGenres.join(", ")}` : undefined,
-    describeRuntimeRange(filters),
+    minYear && maxYear ? (minYear === maxYear ? minYear : `${minYear}–${maxYear}`) : minYear ? `From ${minYear}` : maxYear ? `Through ${maxYear}` : undefined,
+    filters.contentRating,
+    filters.minRuntimeMinutes || filters.maxRuntimeMinutes ? describeRuntimeRange(filters) : undefined,
     scopes[availabilityScopeFromFilters(filters)]
   ].filter(Boolean).join(" · ");
 }
@@ -124,50 +130,17 @@ export function cleanFitExplanation(item: ItemSummary) {
   const explanation = item.matchExplanation
     .trim()
     .replace(titlePrefix, "")
+    .replace(/\bThis looks like a good fit\b/gi, "This looks well matched")
     .replace(/\bgood fit because(?: of)?\b/gi, "strong match for")
     .replace(/\ba good fit\b/gi, "a strong match")
-    .replace(/\bThis looks like a good fit\b/gi, "This looks well matched")
-    .replace(/\s*It is already available in Plex\.\s*/gi, " ")
+    .replace(/\s*\bIt is already available in Plex(?:\.|$)\s*/gi, " ")
+    .replace(/\s*\b(?:Not in Plex yet, but it appears requestable|It is requestable, not currently available in Plex)(?:\.|$)\s*/gi, " ")
     .trim();
-  return threeSentenceText(explanation, [
-    item.genres.length ? "The genre tags give a quick read on the tone." : "The cached library details give a little more context.",
-    item.runtimeMinutes ? "The card gives enough context to size up the commitment before opening." : "The result card gives enough context to decide whether it is worth opening."
-  ]);
+  return explanation.charAt(0).toUpperCase() + explanation.slice(1);
 }
 
 export function formatItemDescription(item: ItemSummary) {
-  return threeSentenceText(item.summary ?? "", [
-    item.summary ? "" : "No cached synopsis is available for this item yet.",
-    item.genres.length ? `Moodarr has it filed under ${item.genres.slice(0, 3).join(", ").toLowerCase()}.` : "Moodarr does not have detailed genre metadata cached yet.",
-    item.runtimeMinutes ? `The cached runtime is ${item.runtimeMinutes} minutes, so the card still gives a basic commitment signal.` : "The runtime is not cached yet, so use the linked service for more detail."
-  ]);
-}
-
-export function threeSentenceText(text: string, fallbacks: string[]) {
-  const sentences = splitSentences(text).filter((sentence) => !/^\s*it is already available in plex\.?\s*$/i.test(sentence));
-  for (const fallback of fallbacks) {
-    if (sentences.length >= 3) break;
-    if (fallback.trim()) sentences.push(fallback.trim());
-  }
-  while (sentences.length < 3) {
-    sentences.push("Use this as a directional signal alongside the poster, genres, and service links.");
-  }
-  return sentences.slice(0, 3).map(ensureSentencePunctuation).join(" ");
-}
-
-export function splitSentences(text: string) {
-  return text
-    .replace(/\s+/g, " ")
-    .match(/[^.!?]+[.!?]+|[^.!?]+$/g)
-    ?.map((sentence) => sentence.trim())
-    .filter(Boolean) ?? [];
-}
-
-export function ensureSentencePunctuation(sentence: string) {
-  const trimmed = sentence.trim();
-  if (!trimmed) return "";
-  const capitalized = trimmed[0]?.toUpperCase() + trimmed.slice(1);
-  return /[.!?]$/.test(capitalized) ? capitalized : `${capitalized}.`;
+  return item.summary?.trim() || "No synopsis available.";
 }
 
 export function escapeRegExp(value: string) {
@@ -179,7 +152,7 @@ export function trailerUrl(item: ItemSummary) {
 }
 
 export function requestActionKind(item: ItemSummary): "verified" | "attempt" | undefined {
-  if (item.plex?.available) return undefined;
+  if (item.plex?.available || item.catalogIdentityAmbiguous) return undefined;
   if (item.seerr?.requestable) return "verified";
   if (item.availabilityGroup === "unavailable" && item.requestAttempt?.available && item.requestAttempt.seerrAvailabilityChecked === false) return "attempt";
   return undefined;
@@ -324,13 +297,31 @@ export function availabilityFromScope(scope: AvailabilityScope): AvailabilityGro
   return [...knownAvailabilityGroups];
 }
 
-export function loadSavedQueries(): SavedQuery[] {
+export function savedQueryScope(
+  session: AuthSessionResponse | null,
+  adminCapability: AdminCapability,
+  admin?: ConfigStatusResponse["admin"]
+): string | null {
+  if (session?.authenticated === true) {
+    const user = session.user;
+    // Moodarr issues a stable per-instance user ID. Display names can be shared or changed.
+    return user?.enabled === true && typeof user.id === "string" && user.id.trim() ? `user:${user.id}` : null;
+  }
+  // Signing out of Plex must never reveal an unlocked admin's history.
+  return session?.authenticated === false && session.plexAuthEnabled === false
+    && adminCapability === "available" && admin?.authRequired === true && admin.autoSession === false
+    ? "admin"
+    : null;
+}
+
+export function loadSavedQueries(scope: string | null): SavedQuery[] {
+  if (!scope) return [];
   try {
-    const raw = localStorage.getItem(savedQueryStorageKey);
+    const raw = localStorage.getItem(savedQueryStoragePrefix + scope);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.flatMap((entry) => {
+    return parsed.slice(0, maxSavedQueries).flatMap((entry) => {
       if (!entry || typeof entry !== "object") return [];
       const query = typeof (entry as SavedQuery).query === "string" ? (entry as SavedQuery).query.trim() : "";
       if (!query) return [];
@@ -347,10 +338,15 @@ export function loadSavedQueries(): SavedQuery[] {
   }
 }
 
-export function persistSavedQueries(queries: SavedQuery[]) {
+export function persistSavedQueries(scope: string | null, queries: SavedQuery[]): SavedQuery[] | null {
+  if (!scope) return null;
   const next = queries.slice(0, maxSavedQueries);
-  localStorage.setItem(savedQueryStorageKey, JSON.stringify(next));
-  return next;
+  try {
+    localStorage.setItem(savedQueryStoragePrefix + scope, JSON.stringify(next));
+    return next;
+  } catch {
+    return null;
+  }
 }
 
 export function upsertSavedQuery(current: SavedQuery[], query: string) {

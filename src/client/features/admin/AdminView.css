@@ -1,0 +1,461 @@
+/* The administration workspace uses the shared Screening Desk palette. */
+#admin-view {
+  --admin-gap: 16px;
+  gap: var(--admin-gap);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#admin-view .admin-section,
+#admin-view .admin-panel,
+#admin-view .admin-control,
+#admin-view .admin-settings-group {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#admin-view .admin-section,
+#admin-view .admin-settings-form {
+  width: 100%;
+}
+
+#admin-view .admin-section-header p {
+  max-width: 78ch;
+  font-size: 14px;
+}
+
+#admin-view .admin-section-header h2,
+.admin-overview-heading {
+  margin: 0;
+  font-size: clamp(22px, 2vw, 27px);
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+}
+
+#admin-view .admin-panel {
+  background: var(--panel);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: var(--inner-edge);
+}
+
+#admin-view .admin-section-nav-shell {
+  scroll-margin-top: 14px;
+}
+
+#admin-view .admin-section-nav a {
+  font-size: 14px;
+  min-height: 44px;
+}
+
+#admin-view .admin-section-nav a.active {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+#admin-view .admin-section-nav a:focus-visible {
+  outline-offset: -4px;
+}
+
+#admin-view :is(button, .admin-step-link, .admin-toggle-control) {
+  min-height: 44px;
+  font-size: 14px;
+}
+
+#admin-view :is(button, a, input, select) {
+  scroll-margin-block: 24px 120px;
+}
+
+#admin-view .admin-panel :is(.status-row, .panel-copy, .runtime-note, .sync-times) {
+  line-height: 1.45;
+  font-size: 13px;
+}
+
+#admin-view .admin-panel .status-row strong {
+  text-align: right;
+}
+
+/* The leading action follows the saved setup and sync state. */
+#admin-view .admin-library-guide {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
+  align-items: center;
+  gap: 24px;
+  padding: clamp(18px, 2.2vw, 30px);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow), var(--inner-edge);
+}
+
+.admin-guide-intro {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+}
+
+.admin-guide-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--control);
+  font-size: 12px;
+  font-weight: 760;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.admin-guide-intro h3 {
+  margin: 0;
+  line-height: 1.18;
+  letter-spacing: -0.03em;
+  font-size: clamp(22px, 2.3vw, 32px);
+  text-wrap: balance;
+}
+
+.admin-guide-intro p {
+  max-width: 62ch;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.admin-setup-action,
+.admin-step-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 44px;
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.admin-setup-action {
+  background: var(--control);
+  color: var(--panel);
+  padding: 0 14px;
+}
+
+.admin-setup-action:hover {
+  background: var(--accent-strong);
+}
+
+.admin-step-link,
+.admin-setup-note a {
+  color: var(--control);
+  text-underline-offset: 3px;
+}
+
+.admin-step-link:hover {
+  text-decoration: underline;
+}
+
+#admin-view .admin-library-guide .metric-grid {
+  margin: 0;
+  gap: 0;
+  border-left: 1px solid var(--line);
+  padding-left: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#admin-view .admin-library-guide .metric {
+  background: transparent;
+  border: none;
+  padding: 10px;
+}
+
+#admin-view .admin-library-guide .metric strong {
+  font-size: clamp(21px, 2vw, 28px);
+  letter-spacing: -0.025em;
+}
+
+#admin-view .admin-overview-grid {
+  grid-template-columns: minmax(0, 1.6fr) minmax(330px, 1fr);
+  gap: var(--admin-gap);
+}
+
+#admin-view .admin-sync-panel {
+  grid-column: auto;
+}
+
+#admin-view .admin-sync-summary {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+#admin-view .admin-sync-summary .runtime-fact {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+#admin-view .sync-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+}
+
+#admin-view .sync-metrics strong {
+  font-size: 15px;
+}
+
+#admin-view .admin-overview-side {
+  display: grid;
+  gap: var(--admin-gap);
+}
+
+#admin-view .admin-overview-side .runtime-list {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#admin-view .admin-overview-side .sync-times {
+  margin: 0;
+}
+
+#admin-view .history-row > div {
+  flex-wrap: wrap;
+}
+
+#admin-view .history-row strong {
+  white-space: normal;
+}
+
+/* Service credentials remain directly accessible, even after setup. */
+#admin-view .admin-connections > .admin-settings-body {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  overflow: visible;
+  gap: var(--admin-gap);
+}
+
+.admin-server-grid {
+  display: grid;
+  gap: var(--admin-gap);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#admin-view .admin-connections .admin-settings-group {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  grid-template-rows: auto 1fr;
+}
+
+#admin-view .admin-connections .admin-settings-group-header h3 {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+
+#admin-view .admin-settings-group-header p,
+#admin-view .admin-form-row small,
+#admin-view .admin-key-hint,
+#admin-view .connection-test p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+#admin-view .admin-form-row label strong {
+  font-size: 14px;
+}
+
+#admin-view .admin-server-grid .admin-form-rows {
+  grid-template-rows: auto auto auto 1fr;
+}
+
+#admin-view .admin-server-grid .admin-form-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 0;
+  border-top: none;
+}
+
+#admin-view .admin-server-grid .admin-control {
+  max-width: none;
+}
+
+#admin-view .admin-server-grid .test-line {
+  justify-self: start;
+  width: auto;
+  min-height: auto;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+#admin-view .admin-key-hint {
+  padding: 10px 12px;
+  background: var(--panel-soft);
+  border-radius: 8px;
+  align-self: start;
+}
+
+#admin-view .admin-server-grid .connection-test {
+  align-self: end;
+  display: grid;
+  gap: 5px;
+  justify-items: start;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  margin-top: 14px;
+}
+
+#admin-view .admin-control :is(input:not([type="checkbox"]), select) {
+  min-height: 44px;
+  font-size: 15px;
+  border-color: var(--line-strong);
+}
+
+#admin-view .admin-control input[aria-invalid="true"] {
+  border-color: var(--warn);
+}
+
+#admin-view .admin-form-error,
+#admin-view .connection-test p.admin-form-error {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+  color: #924531;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.admin-setup-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 12px;
+  padding: 12px 16px;
+  background: var(--control-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.admin-setup-note p {
+  margin: 0;
+  color: var(--muted);
+}
+
+#admin-view .admin-settings-form > .admin-save-bar {
+  background: var(--panel);
+}
+
+#admin-view .admin-settings-form > .admin-save-bar.has-edits {
+  position: sticky;
+  bottom: 8px;
+  z-index: 2;
+  border-color: var(--accent);
+  box-shadow: var(--shadow);
+}
+
+#admin-view .admin-save-bar > span {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+#admin-view .admin-save-bar > div {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 1180px) {
+  #admin-view .admin-overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #admin-view .admin-overview-side {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  #admin-view .admin-section-nav a {
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 760px) {
+  #admin-view {
+    --admin-gap: 12px;
+  }
+
+  #admin-view .admin-library-guide,
+  #admin-view .admin-overview-side,
+  #admin-view .admin-server-grid,
+  #admin-view .admin-sync-summary,
+  #admin-view .admin-sync-summary .runtime-fact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #admin-view .admin-sync-summary .runtime-fact strong {
+    text-align: left;
+  }
+
+  #admin-view .admin-panel,
+  #admin-view .admin-connections .admin-settings-group {
+    padding: 14px;
+  }
+
+  #admin-view .admin-library-guide {
+    gap: 12px;
+  }
+
+  #admin-view .admin-library-guide .metric-grid {
+    border: none;
+    border-top: 1px solid var(--line);
+    padding: 6px 0 0;
+  }
+
+  #admin-view .admin-library-guide .metric {
+    padding: 6px;
+  }
+
+  #admin-view .sync-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #admin-view .admin-control :is(input:not([type="checkbox"]), select) {
+    font-size: 16px;
+  }
+
+  #admin-view .admin-settings-form > .admin-save-bar {
+    align-items: stretch;
+    padding: 10px;
+  }
+
+  #admin-view .admin-settings-form > .admin-save-bar > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  #admin-view .admin-save-bar button {
+    padding-inline: 5px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+
+  #admin-view .user-capabilities {
+    flex-wrap: wrap;
+  }
+
+  #admin-view .admin-section-select select {
+    font-size: 14px;
+  }
+
+  #admin-view .admin-tag {
+    white-space: normal;
+    line-height: 1.25;
+  }
+}
+
+@media (max-height: 560px) {
+  #admin-view .admin-settings-form > .admin-save-bar.has-edits {
+    position: static;
+  }
+}

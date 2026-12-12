@@ -162,6 +162,7 @@ export function useAdminConsole(runAction: RunAction, onSyncSettled?: (status: S
   const [adminUsers, setAdminUsers] = useState<AuthUser[]>([]);
   const [adminDraft, setAdminDraftState] = useState<AdminSettingsUpdate>({});
   const [adminLoaded, setAdminLoaded] = useState(false);
+  const [saveError, setSaveError] = useState<{ section: AdminSettingsSection; message: string }>();
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminLoadErrors, setAdminLoadErrors] = useState<Partial<Record<"settings" | "sync" | "diagnostics" | "users", string>>>({});
   const adminDirtySections = settings ? changedSettingsSections(adminDraft, buildAdminDraft(settings)) : [];
@@ -206,9 +207,24 @@ export function useAdminConsole(runAction: RunAction, onSyncSettled?: (status: S
   }, [syncStatus?.running]);
 
   const setAdminDraft: Dispatch<SetStateAction<AdminSettingsUpdate>> = (update) => {
+    setSaveError(undefined);
     adminDraftRevisionRef.current += 1;
     setAdminDraftState(update);
   };
+
+  function resetAdminConsole() {
+    for (const key of Object.keys(adminRefreshGenerationRef.current)) adminRefreshGenerationRef.current[key]++;
+    adminDraftRevisionRef.current++;
+    setAdminLoaded(false);
+    setAdminLoading(false);
+    setAdminLoadErrors({});
+    setSaveError(undefined);
+    setSettings(null);
+    setAdminDraftState({});
+    setAdminUsers([]);
+    setSyncStatus(null);
+    setRecommendationDiagnostics(null);
+  }
 
   async function refreshAdmin(options: { discardChanges?: boolean; only?: "settings" | "sync" | "diagnostics" | "users" } = {}) {
     const revisionAtStart = adminDraftRevisionRef.current;
@@ -245,16 +261,31 @@ export function useAdminConsole(runAction: RunAction, onSyncSettled?: (status: S
 
   async function saveAdminSettings(event: FormEvent, section: AdminSettingsSection = "connections") {
     event.preventDefault();
-    const saved = await runAction("admin-save", () => moodarrApi.updateAdminSettings(settingsForSection(adminDraft, section)), () => `${section === "access" ? "Plex sign-in" : section === "connections" ? "Connection" : "Preference"} settings saved.`);
+    setSaveError(undefined);
+    const revision = adminDraftRevisionRef.current;
+    const saved = await runAction("admin-save", async () => {
+      try {
+        return await moodarrApi.updateAdminSettings(settingsForSection(adminDraft, section));
+      } catch (error) {
+        if (revision === adminDraftRevisionRef.current) {
+          setSaveError({ section, message: error instanceof Error ? error.message : "Could not save these settings." });
+        }
+        throw error;
+      }
+    }, () => `${section === "access" ? "Plex sign-in" : section === "connections" ? "Connection" : "Preference"} settings saved.`,
+    section === "preferences" ? () => refreshAdmin({ only: "sync" }) : undefined);
     if (saved) {
       setSettings(saved);
-      adminDraftRevisionRef.current += 1;
-      setAdminDraftState((current) => replaceSettingsSection(current, buildAdminDraft(saved), section));
+      if (revision === adminDraftRevisionRef.current) {
+        adminDraftRevisionRef.current += 1;
+        setAdminDraftState((current) => replaceSettingsSection(current, buildAdminDraft(saved), section));
+      }
     }
   }
 
   function discardAdminChanges(section?: AdminSettingsSection) {
     if (!settings) return;
+    setSaveError(undefined);
     adminDraftRevisionRef.current += 1;
     setAdminDraftState((current) => section ? replaceSettingsSection(current, buildAdminDraft(settings), section) : buildAdminDraft(settings));
   }
@@ -280,6 +311,8 @@ export function useAdminConsole(runAction: RunAction, onSyncSettled?: (status: S
     adminDirty,
     adminDirtySections,
     adminLoadErrors,
+    saveError,
+    resetAdminConsole,
     retryAdminSurface: (only: "settings" | "sync" | "diagnostics" | "users") => refreshAdmin({ only }),
     refreshAdmin,
     discardAdminChanges,

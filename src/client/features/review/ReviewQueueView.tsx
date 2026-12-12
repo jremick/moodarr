@@ -4,6 +4,7 @@ import { availabilityLabels } from "../../availability";
 import type { QueryReviewQueueItem, QueryReviewQueueResponse, QueryReviewStatus } from "../../../shared/types";
 import { displayedPickAccessibilityLabel, displayedPickLabel } from "../finder/finderModel";
 import { hasReviewIntent } from "./reviewEdits";
+import "./reviewQueue.css";
 
 const reviewStatuses: QueryReviewStatus[] = ["pending", "reviewed", "all"];
 
@@ -41,14 +42,23 @@ export function ReviewQueueView({
   const hasCurrentQueue = queue?.status === status;
   const currentLoadPhase = loadState.status === status ? loadState.phase : "idle";
   const isRefreshing = busy === "review-refresh" || (!hasCurrentQueue && currentLoadPhase !== "error");
-  const items = hasCurrentQueue ? queue.items : [];
-  const state = isRefreshing
-    ? { message: "Loading queue…", visible: true }
-    : !hasCurrentQueue
-      ? { message: "Queue unavailable. Refresh to try again.", visible: true }
-      : items.length === 0
-        ? { message: "No queries in this view.", visible: true }
-        : { message: `${items.length} ${items.length === 1 ? "query" : "queries"} loaded.`, visible: false };
+  // The server pages unreviewed entries together. Only classify the loaded
+  // rows, keeping rows with no retained prompt out of the pending workload.
+  const loaded = hasCurrentQueue ? queue.items : [];
+  const withIntent: QueryReviewQueueItem[] = [];
+  const inspectOnly: QueryReviewQueueItem[] = [];
+  for (const item of loaded) {
+    if (hasReviewIntent(item)) withIntent.push(item);
+    else inspectOnly.push(item);
+  }
+  const pendingFirst = status === "pending" && inspectOnly.length > 0 && withIntent.length > 0;
+  const items = pendingFirst ? [...withIntent, ...inspectOnly] : loaded;
+  const loadedSummary = `Loaded ${items.length} of ${queue?.count ?? 0}`;
+  let statusMessage = "";
+  if (isRefreshing) statusMessage = "Loading queue…";
+  else if (!hasCurrentQueue) statusMessage = "Queue unavailable. Refresh to try again.";
+  else if (currentLoadPhase === "error") statusMessage = "Could not update the queue. Showing the last loaded reviews.";
+  else if (!items.length) statusMessage = queue.nextCursor ? "Load more to see older searches." : "No queries in this view.";
   const reviewTabRefs = useRef<Partial<Record<QueryReviewStatus, HTMLButtonElement | null>>>({});
   const pendingReviewTabFocusRef = useRef<QueryReviewStatus | null>(null);
 
@@ -116,12 +126,21 @@ export function ReviewQueueView({
             Refresh
           </button>
         </div>
-        <p className="panel-copy">Newest first. Unsaved edits stay in this browser tab when you refresh or change views.</p>
-        {dirtyIds.size ? <p role="status">{dirtyIds.size} unsaved {dirtyIds.size === 1 ? "review" : "reviews"}</p> : null}
-        <div className="metric-grid review-metrics">
-          <Metric label="Queue" value={isRefreshing ? "…" : hasCurrentQueue ? queue.count : "—"} />
-          <Metric label="Loaded" value={isRefreshing ? "…" : hasCurrentQueue ? items.length : "—"} />
-        </div>
+        {hasCurrentQueue ? (
+          <div className="review-summary">
+            <p className="panel-copy">
+              {loadedSummary} · {pendingFirst ? "Pending first" : "Newest first"}
+            </p>
+            <div className="metric-grid review-metrics">
+              <Metric label={status === "pending" ? "Pending" : "With query"} value={withIntent.length} />
+              <Metric label="Inspect only" value={inspectOnly.length} />
+            </div>
+          </div>
+        ) : null}
+        {dirtyIds.size ? <span className="admin-tag warn" role="status">{dirtyIds.size} unsaved {dirtyIds.size === 1 ? "review" : "reviews"}</span> : null}
+        {withIntent.length || dirtyIds.size ? (
+          <p className="panel-copy">Refresh keeps drafts across queue views. Reloading the page clears them.</p>
+        ) : null}
       </section>
 
       <section
@@ -131,9 +150,11 @@ export function ReviewQueueView({
         aria-labelledby={`review-tab-${status}`}
         tabIndex={0}
       >
-        <ReviewQueueState visible={state.visible}>{state.message}</ReviewQueueState>
+        <ReviewQueueState visible={Boolean(statusMessage)}>
+          {statusMessage || `${loadedSummary}. ${inspectOnly.length} inspect only.`}
+        </ReviewQueueState>
         <div className="review-list" aria-busy={isRefreshing}>
-          {hasCurrentQueue ? items.map((item) => (
+          {items.map((item) => (
             <ReviewQueueCard
               key={item.id}
               item={item}
@@ -146,9 +167,9 @@ export function ReviewQueueView({
               dirty={dirtyIds.has(item.id)}
               onDiscard={onDiscard}
             />
-          )) : null}
+          ))}
         </div>
-        {queue?.nextCursor && hasCurrentQueue && loadMore ? <button type="button" disabled={Boolean(busy)} onClick={() => void loadMore()}>Load more reviews · {items.length} of {queue.count}</button> : null}
+        {queue?.nextCursor && hasCurrentQueue && loadMore ? <button className="tab-button" type="button" disabled={Boolean(busy)} onClick={() => void loadMore()}>Load more reviews · {items.length} of {queue.count}</button> : null}
       </section>
     </section>
   );
@@ -178,59 +199,85 @@ function ReviewQueueCard({
   const [showAllResults, setShowAllResults] = useState(false);
   const intentAvailable = hasReviewIntent(item);
   const isSaving = busy === `review-save:${item.id}`;
+  const shownResults = showAllResults ? item.results : item.results.slice(0, 6);
   return (
     <article className="review-item">
       <header className="review-item-header">
         <div>
-          <span className="review-date">{formatDate(item.createdAt)}</span>
+          <div className="review-status-line">
+            <span className={intentAvailable ? "admin-tag live" : "admin-tag"}>{!intentAvailable ? "Inspect only" : item.reviewedAt ? "Reviewed" : "Pending"}</span>
+            <time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time>
+          </div>
           <h2>{intentAvailable ? item.query : "Search intent unavailable"}</h2>
-          {!intentAvailable ? <p>The query was not retained under the privacy setting. These results can be inspected, but mood fit cannot be assessed.</p> : null}
-          {item.optimizedQuery && item.optimizedQuery !== item.query ? <p>{item.optimizedQuery}</p> : null}
+          {!intentAvailable ? <p>Privacy settings hid the query, so mood fit cannot be assessed.</p> : null}
+          {intentAvailable && item.optimizedQuery && item.optimizedQuery !== item.query ? <p>{item.optimizedQuery}</p> : null}
         </div>
         <div className="review-meta">
           <span>{item.watchContext === "group" ? "Together" : "For Me"}</span>
-          <span>{item.resultCount} results</span>
+          <span>{item.resultCount} {item.resultCount === 1 ? "result" : "results"}</span>
           {item.reviewedAt ? <span>Reviewed {formatDate(item.reviewedAt)}</span> : null}
         </div>
       </header>
 
-      <p className="panel-copy">Showing {Math.min(showAllResults ? item.results.length : 6, item.results.length)} of {item.results.length} retained results · {item.resultCount} returned by the search.</p>
-      <ol className="review-results">
-        {item.results.slice(0, showAllResults ? item.results.length : 6).map((result, index) => (
+      {!item.results.length ? (
+        <p className="panel-copy">{item.resultCount ? "No result details were retained." : "This search returned no results."}</p>
+      ) : shownResults.length < item.results.length || item.results.length < item.resultCount ? (
+        <p className="panel-copy">Showing {shownResults.length} of {item.results.length} retained results</p>
+      ) : null}
+      {shownResults.length ? <ol className="review-results">
+        {shownResults.map((result, index) => (
           <li key={result.id}>
             <span aria-label={displayedPickAccessibilityLabel(index)}>{displayedPickLabel(index)}</span>
             <strong>
               {result.title}
               {result.year ? ` (${result.year})` : ""}
             </strong>
-            <em>{result.genres.join(", ") || "Genres not cached"} · {availabilityLabels[result.availabilityGroup]}</em>
+            <em>{availabilityLabels[result.availabilityGroup]} · {result.mediaType === "tv" ? "Series" : "Film"} · {result.genres.join(", ") || "Genres not cached"}</em>
             <p>{result.matchExplanation || "Match explanation not retained."}</p>
           </li>
         ))}
-      </ol>
+      </ol> : null}
 
-      {item.results.length > 6 ? <button type="button" aria-expanded={showAllResults} onClick={() => setShowAllResults((current) => !current)}>{showAllResults ? "Show first 6 results" : `Show all ${item.results.length} retained results`}</button> : null}
-      {dirty ? <div className="review-unsaved"><span role="status">Unsaved changes</span>{onDiscard ? <button type="button" disabled={Boolean(busy) || !intentAvailable} onClick={() => { if (window.confirm("Discard this review’s unsaved note and rating?")) onDiscard(item); }}>Discard this review’s changes</button> : null}</div> : null}
-      <div className="review-feedback-row">
-        <div className="review-rating" role="group" aria-label={`Mood fit rating for ${item.query}`}>
-          {[1, 2, 3, 4, 5].map((value) => (
-            <button
-              key={value}
-              type="button"
-              className={rating === value ? "active" : ""}
-              onClick={() => onRatingChange(item.id, value)}
-              disabled={Boolean(busy) || !intentAvailable}
-              aria-pressed={rating === value}
-              aria-label={`${value} of 5: ${reviewRatingLabel(value)}`}
-              title={reviewRatingLabel(value)}
-            >
-              <Star size={14} weight={rating >= value ? "fill" : "regular"} aria-hidden="true" />
-              {value}
+      {item.results.length > 6 ? (
+        <button className="tab-button" type="button" aria-expanded={showAllResults} onClick={() => setShowAllResults((current) => !current)}>
+          {showAllResults ? "Show first 6 results" : `Show all ${item.results.length} retained results`}
+        </button>
+      ) : null}
+      {dirty ? (
+        <div className="review-unsaved">
+          <span role="status">Unsaved changes</span>
+          {onDiscard ? (
+            <button className="tab-button" type="button" disabled={Boolean(busy)} onClick={() => {
+              if (window.confirm("Discard this review’s unsaved note and rating?")) onDiscard(item);
+            }}>
+              Discard this review’s changes
             </button>
-          ))}
+          ) : null}
+        </div>
+      ) : null}
+      {intentAvailable ? <div className="review-feedback-row">
+        <div className="review-fit">
+          <span className="panel-copy">{rating ? reviewRatingLabel(rating) : "Choose a rating to save"}</span>
+          <div className="review-rating" role="group" aria-label={`Mood fit rating for ${item.query}`}>
+            {[1, 2, 3, 4, 5].map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={rating === value ? "active" : ""}
+                onClick={() => onRatingChange(item.id, value)}
+                disabled={Boolean(busy)}
+                aria-pressed={rating === value}
+                aria-label={`${value} of 5: ${reviewRatingLabel(value)}`}
+                title={reviewRatingLabel(value)}
+              >
+                <Star size={14} weight={rating >= value ? "fill" : "regular"} aria-hidden="true" />
+                {value}
+              </button>
+            ))}
+          </div>
         </div>
         <label className="review-note">
-          <span>What missed the mood</span>
+          <span>Review note (optional)</span>
           <textarea
             name={`review-note-${encodeURIComponent(item.id)}`}
             autoComplete="off"
@@ -238,14 +285,14 @@ function ReviewQueueCard({
             maxLength={1000}
             value={draft}
             onChange={(event) => onDraftChange(item.id, event.target.value)}
-            disabled={Boolean(busy) || !intentAvailable}
+            disabled={Boolean(busy)}
           />
         </label>
-        <button type="button" className="review-save-button" onClick={() => void onSubmit(item)} disabled={Boolean(busy) || !intentAvailable || rating < 1}>
+        <button type="button" className="review-save-button" onClick={() => void onSubmit(item)} disabled={Boolean(busy) || rating < 1}>
           {isSaving ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <CheckCircle size={16} aria-hidden="true" />}
           Save review
         </button>
-      </div>
+      </div> : null}
     </article>
   );
 }
@@ -282,7 +329,7 @@ function formatDate(value?: string) {
 }
 
 function reviewStatusLabel(status: QueryReviewStatus) {
-  if (status === "pending") return "Pending";
+  if (status === "pending") return "Inbox";
   if (status === "reviewed") return "Reviewed";
   return "All";
 }

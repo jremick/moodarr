@@ -1,7 +1,8 @@
 import type { QueryReviewQueueItem } from "../../../shared/types";
 
 export function hasReviewIntent(item: QueryReviewQueueItem) {
-  return Boolean(item.query.trim()) && !/^\[redacted-query:[^\]]+\]$/.test(item.query);
+  const query = item.query.trim();
+  return Boolean(query) && !/^\[redacted-query:[^\]]*\]$/i.test(query);
 }
 
 export function reconcileReviewEdits<T>(current: Record<string, T>, items: QueryReviewQueueItem[], dirtyIds: ReadonlySet<string>, savedValue: (item: QueryReviewQueueItem) => T): Record<string, T> {

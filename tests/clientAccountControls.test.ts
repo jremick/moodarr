@@ -11,6 +11,21 @@ const base = {
 };
 
 describe("Account access and recovery", () => {
+  it("puts viewer sign-in and recovery in the gate before the admin path", () => {
+    for (const pendingPlexAuth of [null, { pinId: "sample", code: "sample", createdAt: 10 }]) {
+      const markup = renderToStaticMarkup(createElement(__appTestInternals.FinderAccessGate, {
+        account: { ...base, pendingPlexAuth },
+        notice: "Please try again.",
+        onUnlockAdmin: () => undefined
+      }));
+      expect(markup).toContain('role="status"');
+      expect(markup).toContain("Please try again.");
+      expect(markup).not.toContain("<details");
+      const primary = pendingPlexAuth ? "Check Plex sign-in" : "Sign in with Plex";
+      expect(markup.indexOf(primary)).toBeGreaterThan(0);
+      expect(markup.indexOf(primary)).toBeLessThan(markup.indexOf("Unlock Admin"));
+    }
+  });
   it("always exposes sign-out to an authenticated viewer, including when new Plex sign-ins are disabled", () => {
     const markup = renderToStaticMarkup(createElement(__appTestInternals.AccountControls, { ...base, authSession: { ...base.authSession, authenticated: true, plexAuthEnabled: false } }));
     expect(markup).toContain('class="account-menu"');

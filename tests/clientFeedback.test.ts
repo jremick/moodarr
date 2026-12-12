@@ -23,7 +23,9 @@ function item(id: string, title: string, genres: string[], score: number): ItemS
 
 describe("client recommendation feedback helpers", () => {
   it("describes the applied availability and both runtime bounds", () => {
-    expect(describeAppliedCriteria({ mediaTypes: ["tv"], minRuntimeMinutes: 20, maxRuntimeMinutes: 40, availability: ["available_in_plex"] }, 15, "group")).toBe("Together · 15 requested · TV · Any genre · 20-40 min · Plex only");
+    expect(describeAppliedCriteria({ mediaTypes: ["tv"], minRuntimeMinutes: 20, maxRuntimeMinutes: 40, availability: ["available_in_plex"] }, "group")).toBe("Together · Series · 20-40 min · Plex only");
+    expect(describeAppliedCriteria({}, "solo")).toBe("Movies & series");
+    expect(describeAppliedCriteria({ minYear: 2015, excludedGenres: ["Horror"] }, "solo")).toBe("Movies & series · Exclude Horror · From 2015");
   });
 
   it("keeps preferred mood examples separate from thumbs feedback in the search context", () => {

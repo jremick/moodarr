@@ -1,10 +1,87 @@
-import { createElement } from "react";
+import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { __appTestInternals } from "../src/client/App";
 import { ResultCard } from "../src/client/features/finder/ResultCard";
 import { markRequestCreated, requestActionKind } from "../src/client/features/finder/finderModel";
 import type { ItemSummary, RequestPreview } from "../src/shared/types";
+
+describe("Finder result cards", () => {
+  it("puts the lead source before feedback and keeps external research inside Details", () => {
+    const markup = renderCard(finderItem({
+      availabilityGroup: "available_in_plex",
+      plex: { available: true, url: "https://plex.example.test/42" },
+      imdbUrl: "https://www.imdb.com/title/tt0042000/",
+      matchExplanation: "A puzzle unfolds at the harbour. The pace stays gentle. The setting suits a quiet evening."
+    }), { variant: "lead", watchContext: "group", onSkip: () => undefined });
+    const details = markup.indexOf('class="result-details" hidden=""');
+    const firstAction = markup.match(/<(?:a|button|input)\b[^>]*>/)?.[0];
+    expect(firstAction).toContain('aria-label="Open Plex: Harbor Lights"');
+    expect(markup.indexOf("<h3")).toBeLessThan(markup.indexOf(firstAction!));
+    expect(markup).toContain("First pick");
+    expect(markup).toContain("Movie · 2026 · 1h 44m");
+    expect(details).toBeGreaterThan(0);
+    expect(markup.slice(0, details)).toContain("A puzzle unfolds at the harbour.");
+    expect(markup.slice(0, details)).not.toContain("The pace stays gentle.");
+    expect(markup.slice(details)).toContain("The pace stays gentle.");
+    expect(markup.slice(details)).toContain('aria-label="Find trailer for Harbor Lights"');
+    expect(markup.slice(details)).toContain('aria-label="Open Harbor Lights on IMDb"');
+    expect(markup).toContain('aria-label="Skip Harbor Lights for now"');
+    expect(markup).toContain("Less like this");
+    expect(markup).toContain("More like this");
+    expect(markup).toContain("Together feedback shapes picks for everyone.");
+  });
+
+  it("distinguishes partial series from a movie and does not infer a season count or episode length", () => {
+    const markup = renderCard(finderItem({
+      mediaType: "tv", runtimeMinutes: 480, availabilityGroup: "partially_available",
+      availabilityExplanation: "Only some episodes are available."
+    }), { variant: "alternative", rankIndex: 2 });
+    expect(markup).toContain("Series · 2026");
+    expect(markup).toContain("Partially available");
+    // Icon SVG path commands can contain "8h". Check the actual copy.
+    expect(markup.replace(/<[^>]+>/g, " ")).not.toMatch(/480 min|8h|per episode|8 seasons/i);
+  });
+
+  it("identifies a promoted Plex option by source while retaining its actual rank", () => {
+    const markup = renderCard(finderItem({
+      availabilityGroup: "available_in_plex",
+      plex: { available: true, url: "https://plex.example.test/42" }
+    }), { variant: "alternative", rankIndex: 6, promotedPlex: true });
+    expect(markup).toContain("Highest on Plex");
+    expect(markup).toContain('aria-label="Ranked 7 in the recommendations"');
+    expect(markup).not.toContain("First pick");
+  });
+
+  it("shows the reason once and preserves the synopsis without padding or truncating initials", () => {
+    const item = finderItem({
+      summary: "Dr. Vale visits the U.S. in 1984. She meets a detective. They solve the case.",
+      matchExplanation: "The detective is a close match for your mystery brief."
+    });
+    const markup = renderCard(item);
+    expect(markup).toContain(`<p class="reason">${item.matchExplanation}</p>`);
+    expect(markup.split(item.matchExplanation)).toHaveLength(2);
+    expect(markup).toContain(`<p>${item.summary}</p>`);
+    expect(renderCard(finderItem({ summary: " " }))).toContain("<p>No synopsis available.</p>");
+  });
+
+  it("keeps Plex availability visible even when the server supplies no launch link", () => {
+    const markup = renderCard(finderItem({ availabilityGroup: "available_in_plex", plex: { available: true } }));
+    expect(markup).toContain('class="availability-state available_in_plex"');
+    expect(markup).toContain("<span>Available in Plex</span>");
+    expect(markup).not.toContain(">Open Plex</a>");
+  });
+
+  it("provides names and pointer hints for feedback, including the independent preferred example", () => {
+    const item = finderItem();
+    const markup = renderCard(item);
+    expect(markup).toContain(`role="group" aria-label="Feedback for ${item.title}"`);
+    for (const label of ["More like", "Less like", "Maybe"]) {
+      expect(markup).toContain(`aria-label="${label} ${item.title}" title="${label} ${item.title}"`);
+    }
+    expect(markup).toContain('title="Mark as preferred mood example"');
+  });
+});
 
 describe("Finder Seerr request attempts", () => {
   it("uses the Plex action tab as the availability signal and keeps other Seerr state visible", () => {
@@ -58,7 +135,7 @@ describe("Finder Seerr request attempts", () => {
     expect(markup).not.toContain("Open Seerr");
   });
 
-  it("keeps verified requestable cards on the established treatment", () => {
+  it("identifies verified request-only titles and makes the preview step explicit", () => {
     const item = finderItem({
       availabilityGroup: "not_in_plex_requestable",
       availabilityExplanation: "Not in Plex but requestable.",
@@ -69,7 +146,8 @@ describe("Finder Seerr request attempts", () => {
     expect(requestActionKind(item)).toBe("verified");
     expect(markup).toContain("Not in Plex but requestable");
     expect(markup).toContain('class="request-tab"');
-    expect(markup).toContain(">Request</button>");
+    expect(markup).toContain("Request only");
+    expect(markup).toContain(">Preview request</button>");
     expect(markup).not.toContain("seerr-glyph");
     expect(markup).not.toContain("Seerr request attempt");
     expect(markup).not.toContain("Availability not checked");
@@ -82,13 +160,11 @@ describe("Finder Seerr request attempts", () => {
 
     expect(requestActionKind(item)).toBe("attempt");
     expect(markup).toContain('class="availability-state unavailable"');
-    expect(markup).toContain("Availability unknown");
-    expect(markup).toContain("Seerr request attempt");
-    expect(markup).toContain("Catalog match not checked by Seerr");
-    expect(markup).toContain("Availability not checked");
+    expect(markup).toContain("Unchecked");
+    expect(markup).toContain("Seerr hasn’t checked the catalog match or availability.");
     expect(markup).toContain('class="request-tab request-attempt-tab"');
     expect(markup).toContain(`aria-label="Preview Seerr request attempt for ${item.title}"`);
-    expect(markup).toContain("Try Request");
+    expect(markup).toContain(">Preview request attempt</button>");
     expect(markup).not.toContain("Not in Plex but requestable");
   });
 
@@ -101,6 +177,9 @@ describe("Finder Seerr request attempts", () => {
     expect(missingSeason).toMatch(/<input[^>]+type="text"[^>]+required=""/);
     expect(missingSeason).toMatch(/<button[^>]+class="request-tab request-attempt-tab"[^>]+disabled=""/);
     expect(selectedSeason).toContain('value="2"');
+    expect(selectedSeason).toContain('aria-label="Season 2" aria-pressed="true"');
+    expect(selectedSeason).toContain('aria-label="Season 1" aria-pressed="false"');
+    expect(selectedSeason).toContain("Season availability is unverified.");
     expect(selectedSeason).not.toMatch(/<button[^>]+class="request-tab request-attempt-tab"[^>]+disabled=""/);
   });
 
@@ -114,7 +193,7 @@ describe("Finder Seerr request attempts", () => {
     expect(markup).toContain('class="spin"');
     expect(markup).toContain('role="status"');
     expect(markup).toContain(`Preparing Seerr request attempt preview for ${item.title}.`);
-    expect(markup).not.toContain("Try Request");
+    expect(markup).not.toContain("Preview request attempt</button>");
     expect(markup).not.toContain("confirm-box");
   });
 
@@ -130,6 +209,47 @@ describe("Finder Seerr request attempts", () => {
       const markup = renderCard(requestAttemptItem({ mediaType: "tv" }), { seasonSelection: "1, 2", busy });
       expect(markup).toMatch(/<input[^>]+aria-label="Seasons for Harbor Lights"[^>]+disabled=""/);
     }
+  });
+
+  it("does not offer a stale confirmation after eligibility, media type or account permissions change", () => {
+    const item = requestAttemptItem();
+    const preview: RequestPreview = {
+      canRequest: true,
+      requestMode: "attempt",
+      seerrAvailabilityChecked: false,
+      requiresConfirmation: true,
+      confirmationPhrase: "REQUEST HARBOR LIGHTS",
+      confirmationToken: "a".repeat(64),
+      request: { mediaType: "movie", mediaId: 42, title: item.title },
+      item
+    };
+    const denied = renderCard(item, { preview, canRequest: false });
+    expect(denied).toContain("Requests are disabled for this account.");
+    for (const markup of [
+      denied,
+      renderCard({ ...item, mediaType: "tv" }, { preview, seasonSelection: "1" }),
+      renderCard({ ...item, availabilityGroup: "already_requested" }, { preview }),
+      renderCard({ ...item, catalogIdentityAmbiguous: true }, { preview })
+    ]) {
+      expect(markup).not.toContain("Confirm Request");
+      expect(markup).not.toContain("Ready to attempt");
+    }
+    const blocked = renderCard(item, { preview: { ...preview, canRequest: false, blockedReason: "Already requested." } });
+    expect(blocked).toContain("Already requested.");
+    expect(blocked).not.toContain(preview.confirmationPhrase);
+    expect(blocked).not.toContain("Confirm Request");
+    expect(blocked).toContain("Dismiss");
+    const stale = renderCard({
+      ...item,
+      availabilityGroup: "not_in_plex_requestable",
+      availabilityExplanation: "Not in Plex but requestable.",
+      matchExplanation: "A playful fantasy. Not in Plex yet, but it appears requestable.",
+      seerr: { status: "unknown", requestable: true }
+    }, { preview: { ...preview, canRequest: false, blockedReason: "Already requested." } });
+    expect(stale).toContain("Already requested.");
+    expect(stale).toContain("A playful fantasy.");
+    expect(stale).not.toContain("Not in Plex but requestable");
+    expect(stale).not.toContain("appears requestable");
   });
 
   it("uses a focused labelled confirmation region for an attempt", () => {
@@ -157,15 +277,15 @@ describe("Finder Seerr request attempts", () => {
     expect(markup).toContain("Confirm Request Attempt");
     expect(markup).toContain("Cancel Request Attempt");
     expect(markup).toContain("has-request-preview");
-    expect(markup).not.toContain("floating-feedback");
-    expect(markup).not.toContain("has-tab-action");
-    expect(markup).not.toContain("Try Request");
+    expect(markup).not.toContain("Feedback for Harbor Lights");
+    expect(markup).not.toContain('class="request-tab');
+    expect(markup).not.toContain("Preview request attempt</button>");
 
     const multiple = { ...preview, request: { ...preview.request, seasons: [2, 3] } };
     expect(renderCard(item, { preview: multiple, seasonSelection: "2, 3" })).toContain("Harbor Lights, seasons 2, 3");
     const stale = renderCard(item, { preview: multiple, seasonSelection: "2, 4" });
     expect(stale).not.toContain("Confirm Request Attempt");
-    expect(stale).toContain("Try Request");
+    expect(stale).toContain("Preview request attempt</button>");
   });
 
   it("keeps the confirmation mounted and announces request creation progress", () => {
@@ -247,13 +367,23 @@ describe("Finder Seerr request attempts", () => {
     const stale = requestAttemptItem({ availabilityGroup: "already_requested" });
 
     expect(requestActionKind(stale)).toBeUndefined();
-    expect(renderCard(stale)).not.toContain("Try Request");
+    expect(renderCard(stale)).not.toContain("Preview request attempt</button>");
+  });
+
+  it("never offers requests for ambiguous catalog identities, even with stale Seerr state", () => {
+    for (const item of [
+      requestAttemptItem({ catalogIdentityAmbiguous: true }),
+      finderItem({ catalogIdentityAmbiguous: true, availabilityGroup: "not_in_plex_requestable", seerr: { status: "unknown", requestable: true } })
+    ]) {
+      expect(requestActionKind(item)).toBeUndefined();
+      expect(renderCard(item)).not.toContain("request-tab");
+    }
   });
 });
 
 function renderCard(
   item: ItemSummary,
-  overrides: { preview?: RequestPreview | null; seasonSelection?: string; busy?: string; previewPending?: boolean } = {}
+  overrides: Partial<ComponentProps<typeof ResultCard>> = {}
 ) {
   return renderToStaticMarkup(
     createElement(ResultCard, {
@@ -271,7 +401,8 @@ function renderCard(
       onPreviewRequest: async () => undefined,
       onCreateRequest: async () => undefined,
       onCancelRequestPreview: () => undefined,
-      canRequest: true
+      canRequest: true,
+      ...overrides
     })
   );
 }

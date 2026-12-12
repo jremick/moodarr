@@ -1,0 +1,92 @@
+.review-header-panel .review-status-tabs .tab-button {
+  flex: 1 1 auto;
+  padding-inline: 8px;
+  font-size: 14px;
+}
+
+.review-header-panel .review-metrics {
+  margin: 8px 0 0;
+}
+
+.review-status-line,
+.review-panel .review-unsaved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.review-status-line {
+  margin-bottom: 8px;
+}
+
+.review-status-line time {
+  font-variant-numeric: tabular-nums;
+}
+
+.review-panel .review-unsaved {
+  justify-content: space-between;
+  margin-top: 0;
+}
+
+.review-fit {
+  display: grid;
+  gap: 8px;
+}
+
+.review-item .review-results,
+.review-item .review-results li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.review-item .review-results li {
+  grid-template-columns: 56px minmax(0, 1fr) minmax(120px, 0.8fr);
+  align-items: baseline;
+  row-gap: 4px;
+}
+
+.review-item .review-results strong,
+.review-item .review-results em,
+.review-item .review-meta span {
+  white-space: normal;
+  line-height: 1.4;
+}
+
+.review-item .review-results li > p {
+  line-height: 1.45;
+  margin: 0;
+}
+
+.review-queue-layout .tab-button:not(:disabled, .active):hover,
+.review-item .review-rating button:not(:disabled, .active):hover {
+  background: var(--control-soft);
+  border-color: var(--line-strong);
+}
+
+@media (max-width: 760px) {
+  .review-item .review-results li {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+
+  .review-item .review-results em {
+    grid-column: 2;
+    text-align: left;
+  }
+
+  .review-item .review-results li > p {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (pointer: coarse), (max-width: 760px) {
+  .review-queue-layout :is(.tab-button, .review-save-button, .review-rating button) {
+    min-height: 44px;
+  }
+
+  .review-item .review-rating {
+    gap: 4px;
+  }
+}

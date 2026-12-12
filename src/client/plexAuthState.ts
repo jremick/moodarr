@@ -26,34 +26,61 @@ export function cleanPlexAuthReturnUrl(href: string) {
   return url.toString();
 }
 
-export function savePendingPlexAuth(storage: Storage, auth: PendingPlexAuth) {
-  storage.setItem(pendingPlexAuthStorageKey, JSON.stringify(auth));
-}
-
-export function loadPendingPlexAuth(storage: Storage, now = Date.now()): PendingPlexAuth | null {
-  const raw = storage.getItem(pendingPlexAuthStorageKey);
-  if (!raw) return null;
+// Browser policy can block the property itself or individual operations.
+export function safePlexAuthStorage(): Storage | null {
   try {
-    const parsed = JSON.parse(raw) as Partial<PendingPlexAuth>;
-    if (!parsed.pinId || !parsed.code || typeof parsed.createdAt !== "number") {
-      storage.removeItem(pendingPlexAuthStorageKey);
-      return null;
-    }
-    if (now - parsed.createdAt > pendingPlexAuthMaxAgeMs) {
-      storage.removeItem(pendingPlexAuthStorageKey);
-      return null;
-    }
-    return {
-      pinId: parsed.pinId,
-      code: parsed.code,
-      createdAt: parsed.createdAt
-    };
+    return typeof window === "undefined" ? null : window.localStorage ?? null;
   } catch {
-    storage.removeItem(pendingPlexAuthStorageKey);
     return null;
   }
 }
 
-export function clearPendingPlexAuth(storage: Storage) {
-  storage.removeItem(pendingPlexAuthStorageKey);
+export function savePendingPlexAuth(storage: Storage | null, auth: PendingPlexAuth): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(pendingPlexAuthStorageKey, JSON.stringify(auth));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadPendingPlexAuth(storage: Storage | null, now = Date.now()): PendingPlexAuth | null {
+  if (!storage) return null;
+  let raw: string | null;
+  try {
+    raw = storage.getItem(pendingPlexAuthStorageKey);
+  } catch {
+    // A read failure alone does not invalidate a pending sign-in.
+    return null;
+  }
+  if (raw === null) return null;
+
+  const auth = parsePendingPlexAuth(raw, now);
+  if (!auth) clearPendingPlexAuth(storage);
+  return auth;
+}
+
+function parsePendingPlexAuth(raw: string, now: number): PendingPlexAuth | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || !("pinId" in parsed) || !("code" in parsed) || !("createdAt" in parsed)) return null;
+  const { pinId, code, createdAt } = parsed;
+  if (typeof pinId !== "string" || !pinId.trim() || typeof code !== "string" || !code.trim()) return null;
+  if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || now - createdAt > pendingPlexAuthMaxAgeMs) return null;
+  return { pinId, code, createdAt };
+}
+
+export function clearPendingPlexAuth(storage: Storage | null): boolean {
+  if (!storage) return false;
+  try {
+    storage.removeItem(pendingPlexAuthStorageKey);
+    return true;
+  } catch {
+    return false;
+  }
 }

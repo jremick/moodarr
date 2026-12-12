@@ -143,8 +143,12 @@ function errorResponseMessage(status: number, body: unknown, rawBody: string): s
   return `Moodarr request failed (HTTP ${status}). The server or proxy returned an unexpected response. Try again or check the Moodarr logs.`;
 }
 
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function structuredErrorMessage(body: unknown): string | null {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  if (!isJsonObject(body)) return null;
   const candidate = "error" in body && typeof body.error === "string"
     ? body.error
     : "message" in body && typeof body.message === "string"
@@ -155,6 +159,28 @@ function structuredErrorMessage(body: unknown): string | null {
   return normalized.length <= maxErrorMessageLength
     ? normalized
     : `${normalized.slice(0, maxErrorMessageLength - 1).trimEnd()}\u2026`;
+}
+
+// Only the preview endpoint uses HTTP 409 to return a normal, non-actionable card state.
+function isBlockedPreview(body: unknown, input: PreviewRequest): body is RequestPreview {
+  if (!isJsonObject(body) || body.canRequest !== false || body.requestMode !== "attempt"
+    || body.seerrAvailabilityChecked !== false || body.requiresConfirmation !== true
+    || typeof body.confirmationPhrase !== "string" || typeof body.confirmationToken !== "string"
+    || typeof body.blockedReason !== "string" || structuredErrorMessage({ message: body.blockedReason }) !== body.blockedReason) return false;
+
+  const { item, request } = body;
+  if (!isJsonObject(item) || !isJsonObject(request) || typeof item.id !== "string"
+    || (request.mediaType !== "movie" && request.mediaType !== "tv") || request.mediaType !== item.mediaType
+    || typeof request.title !== "string" || !Number.isSafeInteger(request.mediaId)
+    || (input.itemId !== undefined && item.id !== input.itemId)
+    || (input.mediaType !== undefined && request.mediaType !== input.mediaType)
+    || (input.tmdbId !== undefined && request.mediaId !== input.tmdbId)) return false;
+
+  const seasons = request.mediaType === "tv" ? input.seasons : undefined;
+  return seasons === undefined
+    ? request.seasons === undefined
+    : Array.isArray(request.seasons) && request.seasons.length === seasons.length
+      && request.seasons.every((season, index) => season === seasons[index]);
 }
 
 function callerAbortReason(signal: AbortSignal, fetchError: unknown): unknown {
@@ -197,7 +223,14 @@ export const moodarrApi = {
   updateReviewQueueItem: (id: string, body: QueryReviewUpdate) =>
     api<QueryReviewQueueResponse["items"][number]>(`/api/review-queue/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
   item: (id: string) => api<ItemDetail>(`/api/items/${encodeURIComponent(id)}`),
-  previewRequest: (body: PreviewRequest) => api<RequestPreview>("/api/requests/preview", { method: "POST", body: JSON.stringify(body) }),
+  async previewRequest(body: PreviewRequest): Promise<RequestPreview> {
+    try {
+      return await api<RequestPreview>("/api/requests/preview", { method: "POST", body: JSON.stringify(body) });
+    } catch (error) {
+      if (error instanceof MoodarrApiError && error.status === 409 && isBlockedPreview(error.body, body)) return error.body;
+      throw error;
+    }
+  },
   createRequest: (body: CreateRequestBody) =>
     api<{ ok: boolean; request?: RequestPreview["request"]; seerr?: { status?: string; reconciled?: boolean }; reconciled?: boolean }>("/api/requests/create", {
       method: "POST",

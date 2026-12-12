@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { CriteriaBar, FinderView, ResultsStatus, recommendationActionMode } from "../src/client/features/finder/FinderView";
+import { CriteriaBar, FinderView } from "../src/client/features/finder/FinderView";
 import {
   availabilityFromScope,
   availabilityScopeFromFilters,
@@ -52,6 +52,16 @@ function clientTsxFiles(directory: URL): URL[] {
 
 function renderFinder({
   busy = "search",
+  hasSearchSession = true,
+  catalogEmpty = false,
+  submittedPrompt = "",
+  displayMode = "comfortable",
+  chatDraft = "",
+  chatMessages = [],
+  criteriaDirty = false,
+  latestSuccessfulQuery = "",
+  showRatedItems = true,
+  voiceState = "idle",
   currentSearchProgress = searchProgress,
   grouped = [],
   rankIndexByItemId = new Map<string, number>(),
@@ -61,6 +71,16 @@ function renderFinder({
   searchError = ""
 }: {
   busy?: string;
+  hasSearchSession?: boolean;
+  catalogEmpty?: boolean;
+  submittedPrompt?: string;
+  displayMode?: React.ComponentProps<typeof FinderView>["displayMode"];
+  chatDraft?: string;
+  chatMessages?: React.ComponentProps<typeof FinderView>["chatMessages"];
+  criteriaDirty?: boolean;
+  latestSuccessfulQuery?: string;
+  showRatedItems?: boolean;
+  voiceState?: React.ComponentProps<typeof FinderView>["voiceState"];
   currentSearchProgress?: SearchProgressState | null;
   grouped?: React.ComponentProps<typeof FinderView>["grouped"];
   rankIndexByItemId?: ReadonlyMap<string, number>;
@@ -71,13 +91,13 @@ function renderFinder({
 } = {}) {
   return renderToStaticMarkup(
     createElement(FinderView, {
-      chatDraft: "",
+      chatDraft,
       setChatDraft: () => undefined,
-      chatMessages: [],
+      chatMessages,
       notice: "",
       aiRerankStatus,
       searchError,
-      voiceState: "idle",
+      voiceState,
       startVoiceTranscription: () => undefined,
       busy,
       searchProgress: currentSearchProgress,
@@ -94,10 +114,12 @@ function renderFinder({
       previewRequest: async () => undefined,
       createRequest: async () => undefined,
       cancelRequestPreview: () => undefined,
-      displayMode: "comfortable",
-      hasSearchSession: true,
-      criteriaDirty: false,
-      latestSuccessfulQuery: "",
+      displayMode,
+      catalogEmpty,
+      submittedPrompt,
+      hasSearchSession,
+      criteriaDirty,
+      latestSuccessfulQuery,
       savedQueries: [],
       copyLatestSuccessfulQuery: async () => undefined,
       saveLatestSuccessfulQuery: () => undefined,
@@ -108,6 +130,7 @@ function renderFinder({
       canRequest: true,
       canUseAi: true,
       ...finderChromeProps,
+      showRatedItems,
       watchContext,
       feedbackWatchContext,
       rankIndexByItemId
@@ -177,23 +200,27 @@ describe("Finder accessibility", () => {
     expect(displayedPickAccessibilityLabel(4)).toBe("Ranked 5 in the recommendations");
   });
 
-  it("starts with a compact rail while keeping the recommendation action mounted", () => {
-    const markup = renderFinder();
-    const liveSummary = markup.match(/<div class="results-status-copy"[\s\S]*?<\/div>/)?.[0] ?? "";
-
-    expect(markup).toContain("finder-workspace rail-collapsed");
-    expect(markup).toContain('aria-label="Expand finder column"');
-    expect(markup).toContain('id="finder-rail-content" class="finder-rail-content" hidden=""');
+  it("keeps utilities secondary and puts the active audience beside an immediately editable prompt", () => {
+    const markup = renderFinder({ busy: "", hasSearchSession: false });
+    expect(markup).toContain('aria-label="Finder menu"');
+    expect(markup).toContain('aria-controls="finder-utilities"');
+    expect(markup).toContain('aria-label="Who is watching?"');
+    expect(markup).toContain('aria-pressed="true">For me</button>');
+    expect(markup).toContain('aria-pressed="false"');
+    expect(markup).toContain('>Together</button>');
     expect(markup).toContain('id="finder-recommendation-action"');
-    expect(markup).toContain(">Reset</button>");
-    expect(liveSummary).not.toContain("Reset");
+    expect(markup).toContain('>Find picks</button>');
+    expect(markup).toContain('for="finder-chat-prompt"');
+    expect(markup).toContain("this browser");
+    expect(markup).not.toContain('Open Finder chat');
   });
 
-  it("distinguishes send, update, refresh, and first-search rail actions", () => {
-    expect(recommendationActionMode(false, false, false)).toBe("open-chat");
-    expect(recommendationActionMode(true, true, true)).toBe("send");
-    expect(recommendationActionMode(true, false, true)).toBe("update");
-    expect(recommendationActionMode(true, false, false)).toBe("refresh");
+  it("distinguishes a changed sentence from applying filters to existing picks", () => {
+    const current = { busy: "", submittedPrompt: "a gentle mystery", chatDraft: "a gentle mystery", criteriaDirty: true };
+    expect(renderFinder(current)).toContain(">Update picks</button>");
+    expect(renderFinder({ ...current, chatDraft: "a comedy" })).toContain(">Find picks</button>");
+    expect(renderFinder(current)).toContain("Filters changed");
+    expect(renderFinder(current)).toContain(">New search</button>");
   });
 
   it("shows honest, indeterminate progress without synthetic counts or phases", () => {
@@ -204,34 +231,80 @@ describe("Finder accessibility", () => {
     expect(markup).not.toMatch(/7%|catalog records|Scanning catalog index|Applying mood and filters/);
   });
 
-  it("keeps chat inside the sidebar and filters visible above results", () => {
+  it("places the main composer before collapsed filters, exposes a keyboard shortcut and keeps history separate", () => {
     const markup = renderFinder();
-    expect(markup.indexOf('aria-label="Moodarr finder controls"')).toBeLessThan(markup.indexOf('id="finder-chat-prompt"'));
-    expect(markup.indexOf('id="finder-chat-prompt"')).toBeLessThan(markup.indexOf('id="finder-results-heading"'));
-    const sidebar = markup.match(/<aside[\s\S]*?<\/aside>/)?.[0] ?? "";
-    const resultsPanel = markup.slice(markup.indexOf('<section class="finder-panel">'));
-    expect(sidebar).toContain('id="finder-chat-panel"');
-    expect(sidebar).toContain('aria-label="Conversation history"');
-    expect(resultsPanel).not.toContain('id="finder-chat-prompt"');
-    expect(resultsPanel).not.toContain('<details class="finder-filters"');
-    expect(resultsPanel.indexOf('class="criteria-strip"')).toBeGreaterThan(-1);
-    expect(resultsPanel.indexOf('class="criteria-strip"')).toBeLessThan(resultsPanel.indexOf('id="finder-results-heading"'));
+    const utilities = markup.match(/<aside[\s\S]*?<\/aside>/)?.[0] ?? "";
+    expect(utilities).toContain('aria-label="Conversation history"');
+    expect(utilities).not.toContain('id="finder-chat-prompt"');
+    expect(markup).toContain('aria-controls="finder-filters"');
+    expect(markup).toContain('id="finder-filters" hidden=""');
+    expect(markup.indexOf('id="finder-chat-prompt"')).toBeLessThan(markup.indexOf('id="finder-filters"'));
+    expect(markup.indexOf('id="finder-filters"')).toBeLessThan(markup.indexOf('id="finder-results-heading"'));
     expect(markup).toContain('href="#finder-results-heading"');
   });
 
-  it("distinguishes an unused Finder, zero matches, and an unsuccessful search", () => {
-    const base = { grouped: [], renderedCount: 0, busy: "", hasSearchSession: false, onReset: () => undefined };
-    const initial = renderToStaticMarkup(createElement(ResultsStatus, base));
-    const empty = renderToStaticMarkup(createElement(ResultsStatus, { ...base, hasSearchSession: true }));
-    const failed = renderToStaticMarkup(createElement(ResultsStatus, { ...base, hasSearchSession: true, searchError: "Network unavailable" }));
-    expect(initial).toContain("Open Chat to enter a brief");
-    expect(empty).toContain("No titles returned for this brief and its filters.");
-    expect(empty).not.toContain("to start");
+  it("distinguishes an unused Finder, an empty library, zero matches and an unsuccessful search", () => {
+    const initial = renderFinder({ busy: "", hasSearchSession: false });
+    const catalog = renderFinder({ busy: "", catalogEmpty: true });
+    const empty = renderFinder({ busy: "" });
+    const failed = renderFinder({ busy: "", searchError: "Network unavailable" });
+    expect(initial).toContain("What are you in the mood for?");
+    expect(catalog).toContain("Your library is empty");
+    expect(catalog).not.toContain("No matches");
+    expect(empty).toContain("No matches");
+    expect(empty).toContain("Clear filters");
     expect(failed).toContain("Search could not finish");
     expect(failed).not.toContain("No matches");
   });
 
-  it("keeps response ranks while grouping results by availability", () => {
+  it("offers editable starting points without overwriting a draft", () => {
+    const idle = { busy: "", hasSearchSession: false };
+    const initial = renderFinder(idle);
+    expect(initial).toContain("A warm movie under 90 minutes");
+    expect(initial).toContain("A cosy mystery series");
+    const draft = renderFinder({ ...idle, chatDraft: "A slow adventure" });
+    expect(draft).toContain("A slow adventure");
+    expect(draft).not.toContain("Starter briefs");
+  });
+
+  it("omits an unusable microphone and describes the active recording control", () => {
+    expect(renderFinder({ voiceState: "unsupported" })).not.toContain("Start voice transcription");
+    expect(renderFinder({ voiceState: "listening" })).toContain('title="Stop voice transcription"');
+  });
+
+  it("offers to restore hidden rated titles only when the last response actually contained matches", () => {
+    const filters = { busy: "", showRatedItems: false };
+    const hidden = renderFinder({ ...filters, rankIndexByItemId: new Map([["rated", 0]]) });
+    expect(hidden).toContain("Rated matches hidden");
+    expect(hidden).toContain(">Show rated matches</button>");
+    expect(hidden).not.toContain("No matches");
+    const empty = renderFinder(filters);
+    expect(empty).toContain("No matches");
+    expect(empty).not.toContain(">Show rated matches</button>");
+  });
+
+  it("offers a single retry after a failure and keeps the last successful slate distinct from a pending search", () => {
+    const previous = "A quiet adventure";
+    const item: ItemSummary = {
+      id: "previous", title: "Previous pick", posterUrl: "/fixture.svg", mediaType: "movie", genres: [], ratings: {},
+      availabilityGroup: "available_in_plex", availabilityExplanation: "Available in Plex.",
+      matchExplanation: "Fixture match", score: 80
+    };
+    const grouped = [{ group: "available_in_plex" as const, items: [item] }];
+    const pending = renderFinder({ grouped, latestSuccessfulQuery: previous });
+    expect(pending).not.toContain("Results for:");
+    const failure = { busy: "", searchError: "Offline", criteriaDirty: true };
+    const retained = renderFinder({ ...failure, grouped, latestSuccessfulQuery: previous });
+    expect(retained).toContain(previous);
+    expect(retained).toContain(item.title);
+    expect(retained).toContain("Previous results are still shown");
+    for (const markup of [retained, renderFinder({ ...failure, hasSearchSession: false })]) {
+      expect(markup.match(/>Retry search<\/button>/g)).toHaveLength(1);
+      expect(markup).not.toContain("Filters changed");
+    }
+  });
+
+  it("shows the strongest fit first across availability groups", () => {
     const firstRanked: ItemSummary = {
       id: "ranked-first",
       mediaType: "movie",
@@ -274,11 +347,13 @@ describe("Finder accessibility", () => {
     const requestableCardStart = markup.lastIndexOf("<article", requestableTitleStart);
 
     expect(availableCardStart).toBeGreaterThan(-1);
-    expect(availableCardStart).toBeLessThan(requestableCardStart);
-    expect(markup.slice(availableCardStart, requestableCardStart)).toContain(displayedPickLabel(1));
-    expect(markup.slice(availableCardStart, requestableCardStart)).toContain('style="--index:0"');
-    expect(markup.slice(requestableCardStart)).toContain(displayedPickLabel(0));
-    expect(markup.slice(requestableCardStart)).toContain('style="--index:0"');
+    expect(requestableCardStart).toBeGreaterThanOrEqual(0);
+    expect(requestableCardStart).toBeLessThan(availableCardStart);
+    expect(markup.slice(requestableCardStart, availableCardStart)).toContain(displayedPickLabel(0));
+    expect(markup.slice(availableCardStart)).toContain(displayedPickLabel(1));
+    expect(markup).toContain(">Refine search</button>");
+    expect(markup).toContain(">On Plex only</button>");
+    expect(markup).not.toContain("Show 0 more");
   });
 
   it("does not assign an ordinal to a retained item absent from the accepted response", () => {
@@ -306,7 +381,7 @@ describe("Finder accessibility", () => {
     expect(markup).not.toContain("Top pick");
   });
 
-  it("paginates the canonical response prefix before availability grouping", () => {
+  it("leads with three ordered picks and retains the full slate in list mode", () => {
     const availableItems = Array.from({ length: 50 }, (_, index): ItemSummary => ({
       id: `available-${index}`,
       mediaType: "movie",
@@ -341,12 +416,38 @@ describe("Finder accessibility", () => {
     });
 
     expect(markup).toContain(topRanked.title);
-    const topRankedTitleStart = markup.indexOf(topRanked.title);
-    const topRankedCardStart = markup.lastIndexOf("<article", topRankedTitleStart);
-    expect(markup.slice(topRankedCardStart)).toContain('style="--index:0"');
-    expect(markup).toContain("Available Rank 49");
-    expect(markup).not.toContain("Available Rank 50");
-    expect(markup).toContain("Show 50 more results · 50 of 51 loaded");
+    expect(markup.match(/<article/g)).toHaveLength(3);
+    expect(markup).toContain("Available Rank 2");
+    expect(markup).not.toContain("Available Rank 3");
+    expect(markup).toContain(">Show 48 more</button>");
+    const full = renderFinder({
+      busy: "", displayMode: "list", rankIndexByItemId,
+      grouped: [{ group: "available_in_plex", items: availableItems }, { group: "not_in_plex_requestable", items: [topRanked] }]
+    });
+    expect(full.match(/<article/g)).toHaveLength(51);
+    expect(full.indexOf(topRanked.title)).toBeLessThan(full.indexOf("Available Rank 1"));
+    expect(full.indexOf("Available Rank 49")).toBeLessThan(full.indexOf("Available Rank 50"));
+  });
+
+  it("surfaces a playable alternative below the top three without promoting a partial series", () => {
+    const items = Array.from({ length: 5 }, (_, rank): ItemSummary => ({
+      id: "choice-" + rank, mediaType: "tv", title: "Option " + rank, genres: [], ratings: {},
+      posterUrl: "/fixture.svg", score: 90 - rank, availabilityExplanation: "Fixture", matchExplanation: "Fixture",
+      availabilityGroup: rank === 4 ? "available_in_plex" : rank === 3 ? "partially_available" : "not_in_plex_requestable"
+    }));
+    const markup = renderFinder({
+      busy: "",
+      chatMessages: [{ id: "summary", role: "assistant", kind: "search", text: "Try Option 0, Option 1 and Option 2." }],
+      grouped: [{ group: "not_in_plex_requestable", items }],
+      rankIndexByItemId: new Map(items.map((item, index) => [item.id, index]))
+    });
+    expect(markup).toContain('id="result-card-choice-0"');
+    expect(markup).toContain('id="result-card-choice-1"');
+    expect(markup).not.toContain('id="result-card-choice-2"');
+    expect(markup).toContain('aria-label="Go to Option 2"');
+    expect(markup).toContain("Option 4");
+    expect(markup).not.toContain("Option 3");
+    expect(markup).toContain('aria-label="Ranked 5 in the recommendations"');
   });
 
   it("keeps the pending result card visible while preparing a request preview", () => {
@@ -560,14 +661,11 @@ describe("Finder accessibility", () => {
     expect(clientStyles).toMatch(/\.availability-state:focus,\s*\.confirm-box:focus\s*\{[^}]*outline:\s*2px solid var\(--accent\);[^}]*outline-offset:\s*2px;/s);
   });
 
-  it("reserves mobile title space for the 44px preferred-example control", () => {
-    const mobileStart = clientStyles.indexOf("@media (max-width: 520px)");
-    const mobileEnd = clientStyles.indexOf("@media (prefers-reduced-motion: reduce)", mobileStart);
-    const mobileStyles = clientStyles.slice(mobileStart, mobileEnd);
-
-    expect(mobileStart).toBeGreaterThan(-1);
-    expect(mobileEnd).toBeGreaterThan(mobileStart);
-    expect(mobileStyles).toMatch(/\.result-copy\s*\{[^}]*padding-right:\s*46px;/s);
+  it("reserves a separate row for 44px touch feedback controls without squeezing the title", () => {
+    const cardStyles = readFileSync(new URL("../src/client/features/finder/ResultCard.css", import.meta.url), "utf8");
+    expect(cardStyles).toMatch(/\.pick-footer[^{}]*\{[^}]*grid-column:\s*1 \/ -1;/s);
+    expect(cardStyles).toMatch(/\.result-card\.pick-card :is\(a, button\)\s*\{[^}]*min-height:\s*44px;/s);
+    expect(clientStyles).not.toMatch(/\.result-copy\s*\{[^}]*padding-right:\s*[1-9]\d*px;/s);
   });
 
   it("marks every direct Phosphor icon usage as decorative", () => {

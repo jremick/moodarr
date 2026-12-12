@@ -15,6 +15,7 @@ import {
   clearPendingPlexAuth,
   isPlexAuthReturnUrl,
   loadPendingPlexAuth,
+  safePlexAuthStorage,
   savePendingPlexAuth,
   type PendingPlexAuth
 } from "./plexAuthState";
@@ -32,6 +33,7 @@ import {
   loadSavedQueries,
   markRequestCreated,
   persistSavedQueries,
+  savedQueryScope,
   resultAvailabilityFocusId,
   summarizeFeedbackSelection,
   upsertSavedQuery,
@@ -39,14 +41,13 @@ import {
   type ChatMessage,
   type DisplayMode,
   type RecommendationFeedback,
-  type SavedQuery,
   type SearchProgressState,
   type SpeechRecognitionLike,
   type VoiceState
 } from "./features/finder/finderModel";
 import { ReviewQueueView } from "./features/review/ReviewQueueView";
 import { AdminView } from "./features/admin/AdminView";
-import { buildConversationQuery, deriveChatCriteria, maxSearchResultLimit, searchWatchContextFields, type ChatCriteria } from "./chatCriteria";
+import { buildConversationQuery, deriveChatCriteria, maxSearchResultLimit, searchWatchContextFields, withClearedControls, type ChatCriteria } from "./chatCriteria";
 import {
   currentWatchModeCriteria,
   initialWatchMode,
@@ -92,7 +93,7 @@ export function App() {
   const [status, setStatus] = useState<ConfigStatusResponse | null>(null);
   const [bootstrapConnection, setBootstrapConnection] = useState<BootstrapConnectionState>({ phase: "checking" });
   const [authSession, setAuthSession] = useState<AuthSessionResponse | null>(null);
-  const [pendingPlexAuth, setPendingPlexAuth] = useState<PendingPlexAuth | null>(() => loadPendingPlexAuth(window.localStorage));
+  const [pendingPlexAuth, setPendingPlexAuth] = useState<PendingPlexAuth | null>(() => loadPendingPlexAuth(safePlexAuthStorage()));
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [chatDraft, setChatDraft] = useState("");
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -113,13 +114,19 @@ export function App() {
   const [criteriaDirty, setCriteriaDirty] = useState(false);
   const [lastSearchQuery, setLastSearchQuery] = useState("");
   const [latestSuccessfulQuery, setLatestSuccessfulQuery] = useState("");
-  const [savedQueries, setSavedQueries] = useState<SavedQuery[]>(() => loadSavedQueries());
+  const [submittedPrompt, setSubmittedPrompt] = useState("");
+  const [savedRevision, setSavedRevision] = useState(0);
+  const queryScope = savedQueryScope(authSession, adminCapability, status?.admin);
+  // Read on identity changes during render, so a new viewer never sees a previous viewer's list.
+  const savedQueries = useMemo(() => loadSavedQueries(queryScope), [queryScope, savedRevision]);
+  const manualFiltersRef = useRef<SearchFilters>({});
+  const appliedFiltersRef = useRef<SearchFilters>({});
   const [preview, setPreview] = useState<RequestPreview | null>(null);
   const [previewPendingItemId, setPreviewPendingItemId] = useState<string | null>(null);
   const [seasonSelections, setSeasonSelections] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string>("");
   const [aiRerankStatus, setAiRerankStatus] = useState<AiRerankStatus | null>(null);
-  const [searchError, setSearchError] = useState("");
+  const [failedSearch, setFailedSearch] = useState<{ message: string; query: string; prompt?: string; replace: boolean } | null>(null);
   const [appliedCriteriaSummary, setAppliedCriteriaSummary] = useState("");
   const [pendingDislikes, setPendingDislikes] = useState<{ item: ItemSummary; feedback?: RecommendationFeedback; preferred: boolean; acknowledged: boolean }[]>([]);
   const [showCredits, setShowCredits] = useState(false);
@@ -132,11 +139,11 @@ export function App() {
   const previousDefaultResultLimitRef = useRef(defaultSearchResultLimit);
   const bootstrapReadyRef = useRef(false);
   const statusRefreshGenerationRef = useRef(0);
+  const recoveringSessionRef = useRef(false);
   const statusRefreshInFlightRef = useRef<Promise<void> | null>(null);
   const authSessionRef = useRef<AuthSessionResponse | null>(null);
   const feedbackSessionRef = useRef<FeedbackSessionController | null>(null);
   feedbackSessionRef.current ??= new FeedbackSessionController(moodarrApi.feelFeedback);
-  const feedbackDraftRef = useRef("");
   const searchRequestRef = useRef<LatestRequestLifecycle | null>(null);
   searchRequestRef.current ??= new LatestRequestLifecycle();
   const actionLockRef = useRef<ExclusiveActionLock | null>(null);
@@ -168,6 +175,8 @@ export function App() {
     adminDirty,
     adminDirtySections,
     adminLoadErrors,
+    saveError,
+    resetAdminConsole,
     retryAdminSurface,
     refreshAdmin,
     discardAdminChanges,
@@ -200,14 +209,16 @@ export function App() {
       statusRefreshGenerationRef.current += 1;
       applyAuthSession(null, true);
       setAdminCapability("unavailable");
-      const inFlight = statusRefreshInFlightRef.current;
-      if (inFlight) {
-        void inFlight.finally(() => {
-          if (!statusRefreshInFlightRef.current) void refreshStatus({ preserveReadyOnFailure: true }).catch(() => undefined);
-        }).catch(() => undefined);
+      // The recovery request itself can get a 401 (e.g. stale session plus a protected stats read).
+      if (recoveringSessionRef.current) {
+        bootstrapReadyRef.current = false;
+        setBootstrapConnection({ phase: "unavailable", message: "Your session could not be verified. Retry to reconnect." });
         return;
       }
-      void refreshStatus({ preserveReadyOnFailure: true }).catch(() => undefined);
+      recoveringSessionRef.current = true;
+      void refreshStatus({ preserveReadyOnFailure: false })
+        .catch(() => undefined)
+        .finally(() => { recoveringSessionRef.current = false; });
     };
     window.addEventListener(unauthorizedApiEvent, refreshUnauthorizedSession);
     return () => window.removeEventListener(unauthorizedApiEvent, refreshUnauthorizedSession);
@@ -217,7 +228,7 @@ export function App() {
     if (plexReturnHandledRef.current || !isPlexAuthReturnUrl(window.location.href)) return;
     plexReturnHandledRef.current = true;
     window.history.replaceState(window.history.state, "", cleanPlexAuthReturnUrl(window.location.href));
-    const storedAuth = loadPendingPlexAuth(window.localStorage);
+    const storedAuth = loadPendingPlexAuth(safePlexAuthStorage());
     if (!storedAuth) {
       setNotice("Plex authorization returned, but the sign-in request expired. Start Plex sign-in again.");
       return;
@@ -229,6 +240,13 @@ export function App() {
   useEffect(() => {
     if (!getSpeechRecognitionConstructor()) setVoiceState("unsupported");
   }, []);
+
+  useEffect(() => {
+    if (adminCapability === "unavailable") {
+      adminLoadRequestedRef.current = false;
+      resetAdminConsole();
+    }
+  }, [adminCapability]);
 
   useEffect(() => {
     if (activeView === "review" && adminCapability === "available") void refreshReviewQueue();
@@ -251,6 +269,7 @@ export function App() {
   useEffect(() => {
     const handlePopState = () => {
       const nextView = activeViewFromPathname(window.location.pathname);
+      if (nextView === activeView) return; // Section anchors keep their own navigation and focus.
       if (isActionNavigationBlocked(actionLockRef.current!) || !confirmAdminNavigation(nextView)) {
         window.history.pushState(window.history.state, "", pathnameForActiveView(activeView));
         return;
@@ -364,7 +383,7 @@ export function App() {
       bootstrapReadyRef.current = true;
       setBootstrapConnection({ phase: "ready" });
       if (sessionResult.ok && sessionResult.value.authenticated) {
-        clearPendingPlexAuth(window.localStorage);
+        clearPendingPlexAuth(safePlexAuthStorage());
         setPendingPlexAuth(null);
       }
     } catch (error) {
@@ -439,6 +458,7 @@ export function App() {
     if (nextView === activeView) return;
     if (isActionNavigationBlocked(actionLockRef.current!)) return;
     if (!confirmAdminNavigation(nextView)) return;
+    setNotice("");
     window.history.pushState(window.history.state, "", pathnameForActiveView(nextView));
     setActiveView(nextView);
     focusActiveView(nextView);
@@ -486,7 +506,7 @@ export function App() {
   }
 
   function cancelPlexSignIn() {
-    clearPendingPlexAuth(window.localStorage);
+    clearPendingPlexAuth(safePlexAuthStorage());
     setPendingPlexAuth(null);
     setNotice("Plex sign-in cancelled. You can start again.");
   }
@@ -509,7 +529,11 @@ export function App() {
       return;
     }
     const pendingAuth = { pinId: result.pinId, code: result.code, createdAt: Date.now() };
-    savePendingPlexAuth(window.localStorage, pendingAuth);
+    const stored = savePendingPlexAuth(safePlexAuthStorage(), pendingAuth);
+    if (!stored && (!authWindow || authWindow.closed)) {
+      setNotice("Allow pop-ups or browser storage for Moodarr, then start Plex sign-in again.");
+      return;
+    }
     setPendingPlexAuth(pendingAuth);
     if (authWindow && !authWindow.closed) authWindow.location.replace(result.authUrl);
     else window.location.assign(result.authUrl);
@@ -525,7 +549,7 @@ export function App() {
     if (result?.authenticated) {
       applyAuthSession(result);
       setPendingPlexAuth(null);
-      clearPendingPlexAuth(window.localStorage);
+      clearPendingPlexAuth(safePlexAuthStorage());
     }
   }
 
@@ -536,49 +560,54 @@ export function App() {
   }
 
   function applyAuthSession(session: AuthSessionResponse | null, forceReset = false) {
-    const principalChanged = feedbackPrincipalKey(authSessionRef.current) !== feedbackPrincipalKey(session);
+    const principalChanged = authSessionRef.current !== null && feedbackPrincipalKey(authSessionRef.current) !== feedbackPrincipalKey(session);
     authSessionRef.current = session;
     setAuthSession(session);
     if (principalChanged || forceReset) resetSearchSession();
   }
 
-  async function submitChat(event?: React.FormEvent, promptOverride?: string) {
+  async function submitChat(event?: React.FormEvent, promptOverride?: string, mode: "replace" | "refine" = "replace") {
     event?.preventDefault();
     const prompt = (promptOverride ?? chatDraft).trim();
     if (!prompt) return;
-    const criteria = deriveChatCriteria(prompt, filters, resultLimit, watchContext, watchContextPicked);
-    await runRecommendationSearch({ ...criteria, query: buildConversationQuery(prompt, lastSearchQuery) }, prompt);
+    if (!promptOverride && prompt === failedSearch?.prompt) return rerunWithCurrentCriteria();
+    const replace = mode === "replace";
+    const criteria = deriveChatCriteria(prompt, replace ? manualFiltersRef.current : filters, resultLimit,
+      replace && !watchContextPicked ? "solo" : watchContext, watchContextPicked);
+    const previous = replace ? "" : withClearedControls(lastSearchQuery, appliedFiltersRef.current, filters);
+    await runRecommendationSearch({ ...criteria, query: buildConversationQuery(prompt, previous) }, prompt, replace);
   }
 
   async function rerunWithCurrentCriteria() {
-    const query = lastSearchQuery || chatMessages.findLast((message) => message.role === "user")?.text || "Update recommendations with the current filters.";
-    await runRecommendationSearch(
-      {
-        query,
-        filters,
-        resultLimit,
-        ...currentWatchModeCriteria(watchMode),
-        applied: []
-      },
-      "Update recommendations with the current filters."
-    );
+    const query = failedSearch?.query ?? withClearedControls(lastSearchQuery, appliedFiltersRef.current, filters);
+    if (!query) return;
+    const prompt = failedSearch?.prompt;
+    const replace = failedSearch?.replace ?? false;
+    const criteria = prompt
+      ? deriveChatCriteria(prompt, replace ? manualFiltersRef.current : filters, resultLimit, replace && !watchContextPicked ? "solo" : watchContext, watchContextPicked)
+      : { filters, resultLimit, ...currentWatchModeCriteria(watchMode), applied: [] };
+    await runRecommendationSearch({ ...criteria, query }, prompt, replace);
   }
 
-  async function runRecommendationSearch(criteria: ChatCriteria, userText: string) {
+  async function searchPlexOnly() {
+    if (!lastSearchQuery) return;
+    await runRecommendationSearch({
+      query: lastSearchQuery, filters: { ...filters, availability: ["available_in_plex"] },
+      resultLimit, ...currentWatchModeCriteria(watchMode), applied: ["On Plex"]
+    });
+  }
+
+  async function runRecommendationSearch(criteria: ChatCriteria, prompt?: string, replace = false) {
     if (!beginBusy("search")) return;
     const request = searchRequestRef.current!.begin();
     const principalKey = feedbackPrincipalKey(authSessionRef.current);
-    setSearchError("");
-    const userMessage: ChatMessage = { id: createId(), role: "user", text: userText };
-    const sameFeedbackContext = displayedFeedbackSession?.watchContext === criteria.watchContext;
+    setFailedSearch(null);
+    const userMessage: ChatMessage = { id: createId(), role: "user", text: prompt ?? "Update recommendations with the current filters." };
+    const sameFeedbackContext = !replace && displayedFeedbackSession?.watchContext === criteria.watchContext;
     const requestedLimit = Math.min(maxSearchResultLimit, criteria.resultLimit + (sameFeedbackContext ? hiddenFeedbackCount(feedbackByItem, showRatedItems) : 0));
     setChatMessages((current) => [...current, userMessage]);
-    setChatDraft("");
-    setFilters(criteria.filters);
-    setResultLimit(criteria.resultLimit);
     setWatchMode((current) => watchModeBeforeSearch(current, criteria));
     setCriteriaDirty(false);
-    setLastSearchQuery(criteria.query);
     setSearchProgress({
       id: createId(),
       kind: hasSearchSession ? "refinement" : "search",
@@ -616,12 +645,22 @@ export function App() {
       setPendingFeedbackItemIds(new Set());
       setFeedbackByItem(selection.feedbackByItem);
       setPreferredExampleByItem(selection.preferredExampleByItem);
-      feedbackDraftRef.current = "";
+      // Only completed turns belong to the next refinement. A retry has its own full query.
+      setLastSearchQuery(criteria.query);
+      appliedFiltersRef.current = criteria.filters;
+      if (prompt) {
+        const sentence = replace || !submittedPrompt ? prompt : `${submittedPrompt} · ${prompt}`;
+        setSubmittedPrompt(sentence);
+        setChatDraft((current) => current === chatDraft ? sentence : current);
+      }
+      // Preserve any changes made in the controls while the request was in flight.
+      setFilters((current) => current === filters ? criteria.filters : current);
+      setResultLimit((current) => current === resultLimit ? criteria.resultLimit : current);
       setLatestSuccessfulQuery(response.optimizedQuery || criteria.query);
       setAiRerankStatus(response.aiRerank);
       // A picked mode stays put. An unpicked one follows the server, which keeps a bare catalogue title personal.
       setWatchMode((current) => watchModeAfterSearch(current, criteria, response.watchContext));
-      setAppliedCriteriaSummary(describeAppliedCriteria(criteria.filters, criteria.resultLimit, response.watchContext));
+      setAppliedCriteriaSummary(describeAppliedCriteria(response.resolvedFilters, response.watchContext));
       setPendingDislikes([]);
       setChatMessages((current) => [
         ...current,
@@ -638,8 +677,9 @@ export function App() {
       if (isAbortError(error)) return;
       if (!searchRequestRef.current!.isCurrent(request.generation)) return;
       const message = error instanceof Error ? error.message : String(error);
-      setSearchError(message);
-      setChatDraft(userText);
+      setFailedSearch({ message, query: criteria.query, prompt, replace });
+      setWatchMode((current) => current.picked ? current : watchMode);
+      if (prompt) setChatDraft((current) => current || prompt);
       setCriteriaDirty(true);
       setNotice(message);
       setChatMessages((current) => [
@@ -674,19 +714,26 @@ export function App() {
   function saveLatestSuccessfulQuery() {
     const query = latestSuccessfulQuery.trim();
     if (!query) return;
-    setSavedQueries((current) => persistSavedQueries(upsertSavedQuery(current, query)));
+    if (!persistSavedQueries(queryScope, upsertSavedQuery(loadSavedQueries(queryScope), query))) {
+      setNotice("Could not save this search. Check your account and browser storage.");
+      return;
+    }
+    setSavedRevision((revision) => revision + 1);
     setNotice("Saved latest successful query.");
   }
 
   async function runSavedQuery(query: string) {
     const prompt = query.trim();
     if (!prompt) return;
-    const criteria = deriveChatCriteria(prompt, filters, resultLimit, watchContext, watchContextPicked);
-    await runRecommendationSearch({ ...criteria, query: prompt }, prompt);
+    await submitChat(undefined, prompt, "replace");
   }
 
   function deleteSavedQuery(id: string) {
-    setSavedQueries((current) => persistSavedQueries(current.filter((entry) => entry.id !== id)));
+    if (!persistSavedQueries(queryScope, loadSavedQueries(queryScope).filter((entry) => entry.id !== id))) {
+      setNotice("Could not remove the saved search from this browser.");
+      return;
+    }
+    setSavedRevision((revision) => revision + 1);
   }
 
   function updateManualCriteria(change: {
@@ -701,7 +748,15 @@ export function App() {
     const nextShowRatedItems = change.showRatedItems ?? showRatedItems;
     const nextCriteriaDirty = Boolean(change.filters || change.watchContext || change.resultLimit !== undefined);
 
-    if (change.filters) setFilters(nextFilters);
+    if (change.filters) {
+      // Only carry explicit controls to a replacement sentence, never terms inferred from the previous one.
+      const manual = { ...manualFiltersRef.current };
+      for (const key of new Set([...Object.keys(filters), ...Object.keys(nextFilters)] as (keyof SearchFilters)[])) {
+        if (nextFilters[key] !== filters[key]) Object.assign(manual, { [key]: nextFilters[key] });
+      }
+      manualFiltersRef.current = manual;
+      setFilters(nextFilters);
+    }
     if (change.resultLimit !== undefined) setResultLimit(nextLimit);
     if (change.watchContext) setWatchMode(pickWatchMode(nextContext));
     if (change.showRatedItems !== undefined) setShowRatedItems(nextShowRatedItems);
@@ -886,22 +941,14 @@ export function App() {
           if (!controller.isCurrent(displayedFeedbackSession)) return;
           if (document.activeElement !== focusBeforeSave && document.activeElement !== document.body) return;
           const target = nextItem ? document.getElementById(`result-less-like-${encodeURIComponent(nextItem.id)}`) : null;
-          (target ?? document.getElementById("finder-results-heading"))?.focus({ preventScroll: choice.slot !== "restore" });
+          const card = nextItem ? document.getElementById(`result-card-${encodeURIComponent(nextItem.id)}`) : null;
+          (target?.getClientRects().length ? target : card ?? document.getElementById("finder-results-heading"))?.focus({ preventScroll: choice.slot !== "restore" });
         });
       }
     }
     setFeedbackByItem(selection.feedbackByItem);
     setPreferredExampleByItem(selection.preferredExampleByItem);
     if (selection.feedbackByItem[item.id] === "down") setPreview((current) => current?.item.id === item.id ? null : current);
-    const feedbackText = summarizeFeedbackSelection(
-      selection.feedbackByItem,
-      selection.feedbackTitleByItem,
-      selection.preferredExampleByItem,
-      selection.preferredExampleTitleByItem
-    );
-    const previousFeedbackDraft = feedbackDraftRef.current;
-    feedbackDraftRef.current = feedbackText;
-    setChatDraft((current) => current === chatDraft || current === previousFeedbackDraft ? feedbackText : current);
     setNotice(outcome.status === "failed" ? outcome.message : controller.retryNotice ?? (controller.hasInFlight ? "Saving feedback…" : "Feedback saved."));
   }
 
@@ -909,7 +956,6 @@ export function App() {
     setPendingFeedbackItemIds(new Set());
     setFeedbackByItem({});
     setPreferredExampleByItem({});
-    feedbackDraftRef.current = "";
   }
 
   function resetSearchSession() {
@@ -919,9 +965,12 @@ export function App() {
     setSearchProgress(null);
     endBusy("search");
     setPendingDislikes([]);
-    setSearchError("");
+    setFailedSearch(null);
     setAppliedCriteriaSummary("");
     setChatDraft("");
+    setSubmittedPrompt("");
+    manualFiltersRef.current = {};
+    appliedFiltersRef.current = {};
     setChatMessages([]);
     setFilters({});
     setResultLimit(configuredDefaultResultLimit);
@@ -940,6 +989,13 @@ export function App() {
     setAiRerankStatus(null);
   }
 
+  const account = {
+    status, authSession, pendingPlexAuth, busy,
+    onStartPlexSignIn: startPlexSignIn, onCompletePlexSignIn: completePlexSignIn,
+    onCancelPlexSignIn: cancelPlexSignIn, onRestartPlexSignIn: restartPlexSignIn,
+    onLogout: logout
+  };
+
   return (
     <main id="main-content" className="app-shell" tabIndex={-1}>
       <a
@@ -956,45 +1012,38 @@ export function App() {
         <section className="topbar admin-topbar">
           <div className="topbar-meta">
             <MoodarrBrand
-              subtitle={activeView === "admin" ? "Admin · Screening Desk console" : activeView === "review" ? "Review queue · Screening Desk" : "I feel like watching…"}
+              subtitle={activeView === "admin" ? "Administration" : activeView === "review" ? "Review queue" : "I feel like watching…"}
             />
             <nav className="topbar-actions" aria-label="Primary">
-              <AccountControls
-                status={status}
-                authSession={authSession}
-                pendingPlexAuth={pendingPlexAuth}
-                busy={busy}
-                onStartPlexSignIn={startPlexSignIn}
-                onCompletePlexSignIn={completePlexSignIn}
-              onCancelPlexSignIn={cancelPlexSignIn}
-              onRestartPlexSignIn={restartPlexSignIn}
-              onLogout={logout}
-              />
               {activeView !== "finder" ? (
-                <button className="tab-button icon-only" onClick={() => navigateToView("finder")} disabled={Boolean(busy)} aria-label="Open finder" title="Finder">
-                  <MagnifyingGlass size={18} aria-hidden="true" />
-                </button>
+                <>
+                  <AccountControls {...account} />
+                  <button className="tab-button" onClick={() => navigateToView("finder")} disabled={Boolean(busy)} aria-label="Open finder">
+                    <MagnifyingGlass size={18} aria-hidden="true" />
+                    <span>Finder</span>
+                  </button>
+                  <button
+                    className={activeView === "review" ? "tab-button active" : "tab-button"}
+                    onClick={() => navigateToView("review")}
+                    disabled={Boolean(busy)}
+                    aria-label={adminCapability === "unavailable" ? "Open review queue and unlock admin access" : "Open review queue"}
+                    aria-current={activeView === "review" ? "page" : undefined}
+                  >
+                    <ListChecks size={18} aria-hidden="true" />
+                    <span>Review</span>
+                  </button>
+                  <button
+                    className={activeView === "admin" ? "tab-button active" : "tab-button"}
+                    onClick={() => navigateToView("admin")}
+                    disabled={Boolean(busy)}
+                    aria-label={adminCapability === "unavailable" ? "Open admin settings and unlock admin access" : "Open admin settings"}
+                    aria-current={activeView === "admin" ? "page" : undefined}
+                  >
+                    <GearSix size={18} aria-hidden="true" />
+                    <span>Admin</span>
+                  </button>
+                </>
               ) : null}
-              <button
-                className={activeView === "review" ? "tab-button icon-only active" : "tab-button icon-only"}
-                onClick={() => navigateToView("review")}
-                disabled={Boolean(busy)}
-                aria-label={adminCapability === "unavailable" ? "Open review queue and unlock admin access" : "Open review queue"}
-                aria-current={activeView === "review" ? "page" : undefined}
-                title={adminCapability === "unavailable" ? "Review queue · admin access required" : "Review queue"}
-              >
-                <ListChecks size={18} aria-hidden="true" />
-              </button>
-              <button
-                className={activeView === "admin" ? "tab-button icon-only active" : "tab-button icon-only"}
-                onClick={() => navigateToView("admin")}
-                disabled={Boolean(busy)}
-                aria-label={adminCapability === "unavailable" ? "Open admin settings and unlock admin access" : "Open admin settings"}
-                aria-current={activeView === "admin" ? "page" : undefined}
-                title={adminCapability === "unavailable" ? "Admin settings · access required" : "Admin settings"}
-              >
-                <GearSix size={18} aria-hidden="true" />
-              </button>
               <button
                 id="credits-button"
                 className={showCredits ? "tab-button icon-only active" : "tab-button icon-only"}
@@ -1016,7 +1065,7 @@ export function App() {
 
       {notice && activeView !== "finder" ? (
         <div className="notice global-notice" role="status" aria-live="polite" aria-atomic="true">
-          <WarningCircle size={16} aria-hidden="true" />
+          <Info size={16} aria-hidden="true" />
           {notice}
         </div>
       ) : null}
@@ -1029,17 +1078,22 @@ export function App() {
         />
       ) : activeView === "finder" && finderAccessBlocked ? (
         <FinderAccessGate
-          plexAuthEnabled={Boolean(status?.auth.plexAuthEnabled)}
+          account={account}
+          notice={notice}
           onUnlockAdmin={() => navigateToView("admin")}
         />
       ) : activeView === "finder" ? (
         <FinderView
+          submittedPrompt={submittedPrompt}
+          catalogEmpty={stats?.totalItems === 0 && status?.fixtureMode === false}
+          canSaveQueries={Boolean(queryScope)}
+          searchPlexOnly={searchPlexOnly}
           chatDraft={chatDraft}
           setChatDraft={setChatDraft}
           chatMessages={chatMessages}
           notice={notice}
           aiRerankStatus={aiRerankStatus}
-          searchError={searchError}
+          searchError={failedSearch?.message}
           appliedCriteriaSummary={appliedCriteriaSummary}
           feedbackUndo={lastUndoableDislike ? { title: lastUndoableDislike.item.title, pending: pendingFeedbackItemIds.has(lastUndoableDislike.item.id), undo: undoLastDislike } : undefined}
           voiceState={voiceState}
@@ -1082,19 +1136,7 @@ export function App() {
           onCriteriaChange={updateManualCriteria}
           onDisplayModeChange={setDisplayMode}
           brand={<MoodarrBrand />}
-          accountControl={
-            <AccountControls
-              status={status}
-              authSession={authSession}
-              pendingPlexAuth={pendingPlexAuth}
-              busy={busy}
-              onStartPlexSignIn={startPlexSignIn}
-              onCompletePlexSignIn={completePlexSignIn}
-              onCancelPlexSignIn={cancelPlexSignIn}
-              onRestartPlexSignIn={restartPlexSignIn}
-              onLogout={logout}
-            />
-          }
+          accountControl={<AccountControls {...account} />}
           adminAccessRequired={adminCapability === "unavailable"}
           aboutOpen={showCredits}
           onOpenReview={() => navigateToView("review")}
@@ -1152,6 +1194,8 @@ export function App() {
           runAction={runAction}
           logout={logout}
           refreshAdmin={refreshAdmin}
+          saveError={saveError}
+          onOpenFinder={() => navigateToView("finder")}
           onLock={lockAdminSession}
         />
       )}
@@ -1190,6 +1234,13 @@ function focusActiveView(view: ActiveView) {
 
 function focusFinderAfterSearch() {
   window.requestAnimationFrame(() => {
+    // On narrow screens the composer and results are stacked. Move past the on-screen keyboard.
+    const heading = document.getElementById("finder-results-heading");
+    if (heading && window.matchMedia("(max-width: 980px)").matches) {
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: "start" });
+      return;
+    }
     const prompt = document.getElementById("finder-chat-prompt");
     const compactAction = document.getElementById("finder-recommendation-action");
     const target = prompt?.getClientRects().length ? prompt : compactAction ?? prompt;
@@ -1275,24 +1326,26 @@ function isFinderAccessBlocked(
   return Boolean(status?.admin.authRequired && adminCapability === "unavailable" && !authSession?.authenticated);
 }
 
-function FinderAccessGate({ plexAuthEnabled, onUnlockAdmin }: { plexAuthEnabled: boolean; onUnlockAdmin: () => void }) {
+function FinderAccessGate({ account, notice, onUnlockAdmin }: {
+  account: React.ComponentProps<typeof AccountControls>;
+  notice: string;
+  onUnlockAdmin: () => void;
+}) {
+  const plex = account.status?.auth.plexAuthEnabled || account.authSession?.plexAuthEnabled;
   return (
     <section id="finder-view" className="admin-access-gate finder-access-gate" aria-labelledby="finder-access-title" tabIndex={-1}>
       <div className="admin-panel">
-        <div className="panel-title">
-          <ShieldCheck size={18} aria-hidden="true" />
-          <h2>Protected Finder</h2>
-        </div>
         <h2 id="finder-access-title" className="access-gate-heading">
-          Unlock Moodarr
+          {plex ? "Sign in to find your next pick" : "Set up or unlock Moodarr"}
         </h2>
         <p className="panel-copy">
-          {plexAuthEnabled
-            ? "Sign in with Plex from the header, or unlock Admin with the instance token."
-            : "Unlock Admin to configure integrations and use Finder on this protected instance."}
+          {plex ? "Use your Plex account to browse this library and save searches in this browser."
+            : "Use the server’s admin token to connect your library and open Finder."}
         </p>
+        {notice ? <p className="access-status" role="status" aria-live="polite">{notice}</p> : null}
+        {plex ? <AccountControls {...account} inline /> : null}
         <div className="access-gate-actions">
-          <button type="button" onClick={onUnlockAdmin}>
+          <button type="button" className={plex ? "secondary-admin-button" : undefined} disabled={Boolean(account.busy)} onClick={onUnlockAdmin}>
             <ShieldCheck size={16} aria-hidden="true" />
             Unlock Admin
           </button>
@@ -1303,6 +1356,7 @@ function FinderAccessGate({ plexAuthEnabled, onUnlockAdmin }: { plexAuthEnabled:
 }
 
 function AccountControls({
+  inline = false,
   status,
   authSession,
   pendingPlexAuth,
@@ -1313,6 +1367,7 @@ function AccountControls({
   onRestartPlexSignIn,
   onLogout
 }: {
+  inline?: boolean;
   status: ConfigStatusResponse | null;
   authSession: AuthSessionResponse | null;
   pendingPlexAuth: PendingPlexAuth | null;
@@ -1337,20 +1392,24 @@ function AccountControls({
   }
   if (!plexAuthEnabled) return null;
   if (pendingPlexAuth) {
-    return <details className="account-menu" open>
-      <summary className="account-chip" aria-label="Pending Plex sign-in" title="Pending Plex sign-in"><User size={16} aria-hidden="true" /><span>Sign-in pending</span></summary>
+    const actions = (
       <div className="account-menu-content pending-sign-in">
         <p>Waiting for Plex authorization</p>
         <button type="button" onClick={() => void onCompletePlexSignIn()} disabled={Boolean(busy)} aria-label="Check Plex sign-in">Check sign-in</button>
         <button type="button" disabled={Boolean(busy)} onClick={() => void onRestartPlexSignIn()}>Start again</button>
         <button type="button" disabled={Boolean(busy)} onClick={onCancelPlexSignIn}>Cancel sign-in</button>
       </div>
+    );
+    if (inline) return actions;
+    return <details className="account-menu" open>
+      <summary className="account-chip" aria-label="Pending Plex sign-in"><User size={16} aria-hidden="true" /><span>Sign-in pending</span></summary>
+      {actions}
     </details>;
   }
   return (
     <button type="button" className="tab-button account-button" onClick={() => void onStartPlexSignIn()} disabled={Boolean(busy)} aria-label="Sign in with Plex" title="Sign in with Plex">
       {busy === "plex-sign-in" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <User size={16} aria-hidden="true" />}
-      <span>Sign in</span>
+      <span>{inline ? "Sign in with Plex" : "Sign in"}</span>
     </button>
   );
 }
@@ -1389,6 +1448,7 @@ function responseRankIndexByItemId(items: readonly ItemSummary[]): ReadonlyMap<s
 
 export const __appTestInternals = {
   AccountControls,
+  FinderAccessGate,
   buildFeedbackContext,
   summarizeFeedbackSelection,
   visibleResultsFromPool,

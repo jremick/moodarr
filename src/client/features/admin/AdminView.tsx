@@ -1,4 +1,6 @@
 import {
+  ArrowClockwise,
+  ArrowRight,
   CheckCircle,
   Database,
   DownloadSimple,
@@ -6,6 +8,8 @@ import {
   GearSix,
   HardDrives,
   LockKey,
+  MagnifyingGlass,
+  PlugsConnected,
   ShieldCheck,
   SignOut,
   Sparkle,
@@ -15,6 +19,7 @@ import {
   WarningCircle
 } from "@phosphor-icons/react";
 import { useEffect, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
+import "./AdminView.css";
 import { moodarrApi } from "../../api";
 import type { AdminUserUpdate } from "../../appHooks";
 import { RecommendationDiagnosticsPanel } from "./RecommendationDiagnosticsPanel";
@@ -70,10 +75,17 @@ export function AdminView(props: {
   logout: () => Promise<void>;
   refreshAdmin: () => Promise<void>;
   onLock: () => Promise<void>;
+  onOpenFinder?: () => void;
+  saveError?: { section: AdminSettingsSection; message: string };
 }) {
   const { status, stats, settings, syncStatus, recommendationDiagnostics, authSession, adminUsers, adminDraft, setAdminDraft, busy, adminLoaded, adminLoading, adminDirty } = props;
-  const authReady = true;
-  const fixtureMode = Boolean(adminDraft.fixtureMode ?? status?.fixtureMode);
+  const authReady = status?.admin.authRequired;
+  // Fixture mode is saved in Preferences, independently of Connections.
+  const fixtureMode = settings?.fixtureMode ?? status?.fixtureMode ?? false;
+  const connectionsDirty = props.adminDirtySections?.includes("connections") ?? adminDirty;
+  const plexSaved = settings ? Boolean(settings.plex.baseUrl && settings.plex.tokenConfigured) : Boolean(status?.plex.configured);
+  const seerrSaved = settings ? Boolean(settings.seerr.baseUrl && settings.seerr.apiKeyConfigured) : Boolean(status?.seerr.configured);
+  const serversSaved = plexSaved && seerrSaved;
   const openAiConfigurable = (settings?.ai.providerPolicy ?? status?.ai.providerPolicy ?? "none") === "configurable";
   const runSync = async () => {
     await props.runAction("admin-sync", moodarrApi.runSync, syncResultMessage);
@@ -82,7 +94,17 @@ export function AdminView(props: {
   const [activeSection, setActiveSection] = useState<AdminSection>(() => adminSectionFromHash(typeof window === "undefined" ? "" : window.location.hash));
 
   useEffect(() => {
-    const syncSectionFromHash = () => setActiveSection(adminSectionFromHash(window.location.hash));
+    const syncSectionFromHash = () => {
+      const next = adminSectionFromHash(window.location.hash);
+      const fromPanel = document.activeElement?.closest(".admin-section");
+      setActiveSection(next);
+      if (fromPanel) {
+        window.requestAnimationFrame(() => {
+          document.getElementById(`admin-${next}-title`)?.focus({ preventScroll: true });
+          document.querySelector(".admin-section-nav-shell")?.scrollIntoView({ block: "start" });
+        });
+      }
+    };
     window.addEventListener("hashchange", syncSectionFromHash);
     return () => window.removeEventListener("hashchange", syncSectionFromHash);
   }, []);
@@ -93,25 +115,33 @@ export function AdminView(props: {
         <span>{surface === "settings" ? "Settings" : surface === "sync" ? "Sync status" : surface === "users" ? "Users" : "MoodRank diagnostics"} unavailable. {message}</span>
         <button type="button" onClick={() => void props.retryAdminSurface?.(surface as "settings" | "sync" | "diagnostics" | "users")}>Retry {surface}</button>
       </div>)}
-      <AdminSectionNavigation activeSection={activeSection} dirty={adminDirty} onSelect={setActiveSection} />
+      <AdminSectionNavigation activeSection={activeSection} dirty={adminDirty} dirtySections={props.adminDirtySections} />
 
       <section id="admin-overview-panel" className="admin-section" aria-labelledby="admin-overview-title" hidden={activeSection !== "overview"}>
-        <AdminSectionHeader
-          id="admin-overview-title"
-          title="Overview"
-          description="Check service health, sync activity, and the runtime state that needs attention."
+        <h2 id="admin-overview-title" className="admin-overview-heading" tabIndex={-1}>Overview</h2>
+        <LibraryGuide
+          fixtureMode={fixtureMode}
+          serversSaved={serversSaved}
+          stats={stats}
+          syncStatus={syncStatus}
+          loadFailed={Boolean(props.adminLoadErrors?.sync)}
+          busy={busy}
+          onSync={runSync}
+          onOpenFinder={props.onOpenFinder}
         />
         <TrustedRefreshNotice catalog={recommendationDiagnostics?.features.catalog} />
         <div className="admin-overview-grid">
-          <HealthPanel status={status} stats={stats} busy={busy} runAction={props.runAction} />
-          <RuntimePanel status={status} busy={busy} runAction={props.runAction} refreshAdmin={props.refreshAdmin} />
-          <SyncPanel syncStatus={syncStatus} busy={busy} openAiConfigurable={openAiConfigurable} runAction={props.runAction} onSync={runSync} />
+          <SyncPanel syncStatus={syncStatus} loadFailed={Boolean(props.adminLoadErrors?.sync)} busy={busy} openAiConfigurable={openAiConfigurable} runAction={props.runAction} />
+          <div className="admin-overview-side">
+            <HealthPanel status={status} stats={stats} busy={busy} runAction={props.runAction} dirty={connectionsDirty} />
+            <RuntimePanel status={status} busy={busy} runAction={props.runAction} refreshAdmin={props.refreshAdmin} />
+          </div>
         </div>
       </section>
 
       <form
         id="admin-connections-panel"
-        className="admin-section admin-settings-form"
+        className="admin-section admin-settings-form admin-connections"
         onSubmit={(event) => void props.saveAdminSettings(event, "connections")}
         aria-labelledby="admin-connections-title"
         aria-busy={adminLoading}
@@ -121,68 +151,80 @@ export function AdminView(props: {
         <AdminSectionHeader
           id="admin-connections-title"
           title="Connections"
-          description="Configure the services Moodarr reads from and writes to. Secret values stay on the server."
+          description="Use addresses the Moodarr server can reach. Save both services here, then test each saved connection."
         />
+        {fixtureMode ? (
+          <div className="admin-setup-note">
+            <div>
+              <strong>Sample library active</strong>
+              <p>Tests use sample data while fixture mode is on. Save both servers, then turn off fixture mode in Preferences.</p>
+            </div>
+            {serversSaved && !connectionsDirty ? <a className="admin-step-link" href="#admin-preferences">Use live servers <ArrowRight size={16} aria-hidden="true" /></a> : null}
+          </div>
+        ) : null}
         <fieldset className="admin-panel admin-settings-body" disabled={!adminLoaded || adminLoading || busy === "admin-save"}>
           <legend className="sr-only">Connection settings</legend>
-          <SettingsGroup
-            title="Plex"
-            description="Library source, artwork origin, and destination for Open Plex actions."
-            badge={<span className="legend-badge plex">Source</span>}
-          >
-            <AdminField id="plex-base-url" label="Base URL" description="Server-side sync and poster fetch origin.">
-              <input id="plex-base-url" name="plex-base-url" type="url" inputMode="url" autoComplete="off" spellCheck={false} value={adminDraft.plex?.baseUrl ?? ""} onChange={(event) => setAdminDraft((current) => ({ ...current, plex: { ...current.plex, baseUrl: event.target.value } }))} placeholder="e.g. http://plex:32400…" />
-            </AdminField>
-            <AdminField id="plex-web-base-url" label="Plex Web URL" description="Used for Open Plex links in Finder.">
-              <input id="plex-web-base-url" name="plex-web-base-url" type="url" inputMode="url" autoComplete="off" spellCheck={false} value={adminDraft.plex?.webBaseUrl ?? ""} onChange={(event) => setAdminDraft((current) => ({ ...current, plex: { ...current.plex, webBaseUrl: event.target.value } }))} placeholder="e.g. https://app.plex.tv/desktop…" />
-            </AdminField>
-            <AdminField id="plex-token" label="Plex token" description={fixtureMode ? "Optional while bundled fixture data is active." : "Leave blank to keep the configured token."}>
-              <span className="field-wrap field-with-state">
-                <input id="plex-token" name="plex-token" value={adminDraft.plex?.token ?? ""} type="password" autoComplete="off" required={!fixtureMode && !settings?.plex.tokenConfigured} onChange={(event) => setAdminDraft((current) => ({ ...current, plex: { ...current.plex, token: event.target.value } }))} placeholder={fixtureMode && !settings?.plex.tokenConfigured ? "Not needed in fixture mode…" : settings?.plex.tokenConfigured ? "Configured…" : "Required…"} />
-                <ConfigState
-                  configured={Boolean(settings?.plex.tokenConfigured || fixtureMode)}
-                  label={fixtureMode && !settings?.plex.tokenConfigured ? "Not needed" : "Configured"}
-                />
-              </span>
-            </AdminField>
-            <IntegrationReadiness ready={Boolean(status?.plex.configured || status?.fixtureMode)}>
-              {fixtureMode ? "Fixture library data active" : status?.plex.configured ? "Base URL and token configured" : "Base URL and token required"}
-            </IntegrationReadiness>
-            <ConnectionTest service="Plex" busy={busy} dirty={props.adminDirtySections?.includes("connections") ?? adminDirty} runAction={props.runAction} lastSync={stats?.lastLibrarySync} settingsKey={settings} />
-          </SettingsGroup>
+          <div className="admin-server-grid">
+            <SettingsGroup
+              title="Plex"
+              description="Sync movies, series and posters from Plex Media Server."
+              badge={<span className="legend-badge plex">Library</span>}
+            >
+              <ServerUrlField
+                id="plex-base-url" label="Plex server URL" description="Include the port if needed, usually 32400."
+                placeholder="http://plex:32400" required={!fixtureMode} value={adminDraft.plex?.baseUrl}
+                onChange={(baseUrl) => setAdminDraft((current) => ({ ...current, plex: { ...current.plex, baseUrl } }))}
+              />
+              <IntegrationCredential
+                service="Plex"
+                fixtureMode={fixtureMode}
+                configured={Boolean(settings?.plex.tokenConfigured)}
+                savedUrl={settings?.plex.baseUrl}
+                draftUrl={adminDraft.plex?.baseUrl}
+                value={adminDraft.plex?.token}
+                onChange={(token) => setAdminDraft((current) => ({ ...current, plex: { ...current.plex, token } }))}
+              />
+              <ServerUrlField
+                id="plex-web-base-url" label="Plex Web URL" description="Where viewers open titles. Leave the default for Plex Web."
+                placeholder="https://app.plex.tv/desktop" value={adminDraft.plex?.webBaseUrl}
+                onChange={(webBaseUrl) => setAdminDraft((current) => ({ ...current, plex: { ...current.plex, webBaseUrl } }))}
+              />
+              <ConnectionTest service="Plex" busy={busy} dirty={connectionsDirty} runAction={props.runAction} lastSync={stats?.lastLibrarySync} settingsKey={settings} />
+            </SettingsGroup>
 
-          <SettingsGroup
-            title="Seerr"
-            description="Operational availability and confirmed media request creation."
-            badge={<span className="legend-badge seerr">Requests</span>}
-          >
-            <AdminField id="seerr-base-url" label="Base URL" description="Origin for request status and request creation.">
-              <input id="seerr-base-url" name="seerr-base-url" type="url" inputMode="url" autoComplete="off" spellCheck={false} value={adminDraft.seerr?.baseUrl ?? ""} onChange={(event) => setAdminDraft((current) => ({ ...current, seerr: { ...current.seerr, baseUrl: event.target.value } }))} placeholder="e.g. http://seerr:5055…" />
-            </AdminField>
-            <AdminField id="seerr-api-key" label="API key" description={fixtureMode ? "Optional while bundled fixture data is active." : "Leave blank to keep the configured key."}>
-              <span className="field-wrap field-with-state">
-                <input id="seerr-api-key" name="seerr-api-key" value={adminDraft.seerr?.apiKey ?? ""} type="password" autoComplete="off" onChange={(event) => setAdminDraft((current) => ({ ...current, seerr: { ...current.seerr, apiKey: event.target.value } }))} placeholder={fixtureMode && !settings?.seerr.apiKeyConfigured ? "Not needed in fixture mode…" : settings?.seerr.apiKeyConfigured ? "Configured…" : "Paste API key…"} />
-                <ConfigState
-                  configured={Boolean(settings?.seerr.apiKeyConfigured || fixtureMode)}
-                  label={fixtureMode && !settings?.seerr.apiKeyConfigured ? "Not needed" : "Configured"}
-                />
-              </span>
-            </AdminField>
-            <IntegrationReadiness ready={Boolean(status?.seerr.configured || status?.fixtureMode)}>
-              {fixtureMode ? "Fixture request data active" : status?.seerr.configured ? "Base URL and API key configured" : "Base URL and API key required"}
-            </IntegrationReadiness>
-            <ConnectionTest service="Seerr" busy={busy} dirty={props.adminDirtySections?.includes("connections") ?? adminDirty} runAction={props.runAction} lastSync={stats?.lastSeerrSync} settingsKey={settings} />
-          </SettingsGroup>
+            <SettingsGroup
+              title="Seerr"
+              description="Keep request status current and send confirmed requests."
+              badge={<span className="legend-badge seerr">Requests</span>}
+            >
+              <ServerUrlField
+                id="seerr-base-url" label="Seerr server URL" description="Use the Seerr or Jellyseerr address without the API path."
+                placeholder="http://seerr:5055" required={!fixtureMode} value={adminDraft.seerr?.baseUrl}
+                onChange={(baseUrl) => setAdminDraft((current) => ({ ...current, seerr: { ...current.seerr, baseUrl } }))}
+              />
+              <IntegrationCredential
+                service="Seerr"
+                fixtureMode={fixtureMode}
+                configured={Boolean(settings?.seerr.apiKeyConfigured)}
+                savedUrl={settings?.seerr.baseUrl}
+                draftUrl={adminDraft.seerr?.baseUrl}
+                value={adminDraft.seerr?.apiKey}
+                onChange={(apiKey) => setAdminDraft((current) => ({ ...current, seerr: { ...current.seerr, apiKey } }))}
+              />
+              <p className="admin-key-hint">Use the server API key from Seerr settings. Keep it private.</p>
+              <ConnectionTest service="Seerr" busy={busy} dirty={connectionsDirty} runAction={props.runAction} lastSync={stats?.lastSeerrSync} settingsKey={settings} />
+            </SettingsGroup>
+          </div>
 
           <SettingsGroup
             title="Recommendations"
-            description={openAiConfigurable ? "Choose the interpretation provider and the models used by this build." : "This beta build uses local ranking and does not expose the OpenAI network endpoint."}
+            description={openAiConfigurable ? "Choose the interpretation provider and the models used by this build." : "This build ranks titles locally."}
             badge={<span className="legend-badge ai">{openAiConfigurable && adminDraft.ai?.provider === "openai" ? "OpenAI" : "Local"}</span>}
           >
             {!openAiConfigurable ? (
               settings?.ai.openaiApiKeyConfigured ? (
                 <AdminField id="clear-openai-api-key" label="Stored OpenAI key" description="Remove a key left by an earlier or locally configurable build.">
-                  <AdminToggle id="clear-openai-api-key" name="clear-openai-api-key" checked={Boolean(adminDraft.ai?.clearOpenaiApiKey)} onChange={(checked) => setAdminDraft((current) => ({ ...current, ai: { ...current.ai, clearOpenaiApiKey: checked } }))} label="Remove on save" />
+                  <AdminToggle id="clear-openai-api-key" name="clear-openai-api-key" checked={Boolean(adminDraft.ai?.clearOpenaiApiKey)} onChange={(checked) => setAdminDraft((current) => ({ ...current, ai: { ...current.ai, clearOpenaiApiKey: checked || undefined } }))} label="Remove on save" />
                 </AdminField>
               ) : (
                 <p className="admin-settings-empty">No provider credentials are required for local ranking.</p>
@@ -213,7 +255,7 @@ export function AdminView(props: {
                 </AdminField>
                 <AdminField id="openai-api-key" label="API key" description="Leave blank to keep the configured key.">
                   <span className="field-wrap field-with-state">
-                    <input id="openai-api-key" name="openai-api-key" value={adminDraft.ai?.openaiApiKey ?? ""} type="password" autoComplete="off" onChange={(event) => setAdminDraft((current) => ({ ...current, ai: { ...current.ai, openaiApiKey: event.target.value } }))} placeholder={settings?.ai.openaiApiKeyConfigured ? "Configured…" : "Optional…"} />
+                    <input id="openai-api-key" name="openai-api-key" value={adminDraft.ai?.openaiApiKey ?? ""} type="password" autoComplete="off" onChange={(event) => setAdminDraft((current) => ({ ...current, ai: { ...current.ai, openaiApiKey: event.target.value || undefined } }))} placeholder={settings?.ai.openaiApiKeyConfigured ? "Configured…" : "Optional…"} />
                     <ConfigState configured={Boolean(settings?.ai.openaiApiKeyConfigured)} unsetLabel="Optional" />
                   </span>
                 </AdminField>
@@ -221,7 +263,10 @@ export function AdminView(props: {
             )}
           </SettingsGroup>
         </fieldset>
-        <AdminSaveBar dirty={props.adminDirtySections?.includes("connections") ?? adminDirty} section="connections" loading={adminLoading} loaded={adminLoaded} busy={busy} note="Secret fields left blank keep their stored value." onDiscard={() => props.discardAdminChanges("connections")} />
+        <AdminSaveBar error={props.saveError?.section === "connections" ? props.saveError.message : undefined} dirty={connectionsDirty} section="connections" loading={adminLoading} loaded={adminLoaded} busy={busy} note="Save connections before testing. A new server needs its own credentials." onDiscard={() => props.discardAdminChanges("connections")} />
+        {!fixtureMode && serversSaved && !connectionsDirty ? (
+          <a className="admin-step-link" href="#admin-overview">Go to library sync <ArrowRight size={16} aria-hidden="true" /></a>
+        ) : null}
       </form>
 
       <form
@@ -232,18 +277,31 @@ export function AdminView(props: {
         aria-busy={adminLoading}
         hidden={activeSection !== "preferences"}
       >
-        <AdminSectionHeader id="admin-preferences-title" title="Preferences" description="Set sync behavior, Finder defaults, and review-queue retention without mixing them into connection credentials." />
+        <AdminSectionHeader id="admin-preferences-title" title="Preferences" description="Set the sync schedule, Finder defaults and review history limits." />
         <fieldset className="admin-panel admin-settings-body" disabled={!adminLoaded || adminLoading || busy === "admin-save"}>
           <legend className="sr-only">Moodarr preferences</legend>
-          <SettingsGroup title="Library & requests" description="Control scheduled refreshes and the data source used by this instance.">
+          <SettingsGroup title="Library & requests" description="Set how often Moodarr checks your library and request status.">
+            <AdminField id="fixture-mode" label="Fixture mode" description="Use sample data instead of your live servers.">
+              <AdminToggle id="fixture-mode" name="fixture-mode" checked={Boolean(adminDraft.fixtureMode)} onChange={(checked) => setAdminDraft((current) => ({ ...current, fixtureMode: checked }))} />
+            </AdminField>
+            {fixtureMode ? (
+              <div className="admin-setup-note">
+                {serversSaved ? (
+                  <p>Saving with fixture mode off removes sample data. Test your saved connections, then sync from Overview.</p>
+                ) : (
+                  <p>Save both servers in <a href="#admin-connections">Connections</a> before turning off fixture mode.</p>
+                )}
+              </div>
+            ) : serversSaved && stats?.totalItems === 0 ? (
+              <div className="admin-setup-note">
+                <p>Live mode is on. <a href="#admin-connections">Test your connections</a>, then <a href="#admin-overview">sync the library</a>.</p>
+              </div>
+            ) : null}
             <AdminField id="sync-interval-minutes" label="Sync interval" description="Minutes between scheduled runs. Enter 0 to disable scheduling.">
               <input id="sync-interval-minutes" name="sync-interval-minutes" type="number" inputMode="numeric" min="0" max="10080" value={adminDraft.sync?.intervalMinutes ?? 0} onChange={(event) => setAdminDraft((current) => ({ ...current, sync: { ...current.sync, intervalMinutes: Number(event.target.value) } }))} />
             </AdminField>
             <AdminField id="sync-seerr" label="Sync Seerr" description="Refresh operational request state on each sync.">
               <AdminToggle id="sync-seerr" name="sync-seerr" checked={adminDraft.sync?.syncSeerr ?? true} onChange={(checked) => setAdminDraft((current) => ({ ...current, sync: { ...current.sync, syncSeerr: checked } }))} />
-            </AdminField>
-            <AdminField id="fixture-mode" label="Fixture mode" description="Use bundled sample data instead of live Plex and Seerr services.">
-              <AdminToggle id="fixture-mode" name="fixture-mode" checked={Boolean(adminDraft.fixtureMode)} onChange={(checked) => setAdminDraft((current) => ({ ...current, fixtureMode: checked }))} />
             </AdminField>
           </SettingsGroup>
           <SettingsGroup title="Finder" description="Choose the initial result volume for a new discovery session.">
@@ -251,16 +309,16 @@ export function AdminView(props: {
               <input id="search-default-result-limit" name="search-default-result-limit" type="number" inputMode="numeric" min="1" max={maxSearchResultLimit} value={adminDraft.search?.defaultResultLimit ?? settings?.search.defaultResultLimit ?? defaultSearchResultLimit} onChange={(event) => setAdminDraft((current) => ({ ...current, search: { ...current.search, defaultResultLimit: Number(event.target.value) } }))} />
             </AdminField>
           </SettingsGroup>
-          <SettingsGroup title="Review queue" description="Bound how long operational review data remains available.">
-            <AdminField id="review-retention-days" label="Retention" description="Days to retain completed review activity.">
+          <SettingsGroup title="Review queue" description="Age and count limits apply to pending and reviewed searches. The oldest entries are removed first.">
+            <AdminField id="review-retention-days" label="Retention" description="Keep reviews for this many days.">
               <input id="review-retention-days" name="review-retention-days" type="number" inputMode="numeric" min="1" max="3650" value={adminDraft.reviewQueue?.retentionDays ?? settings?.reviewQueue.retentionDays ?? 90} onChange={(event) => setAdminDraft((current) => ({ ...current, reviewQueue: { ...current.reviewQueue, retentionDays: Number(event.target.value) } }))} />
             </AdminField>
-            <AdminField id="review-max-queries" label="Maximum queries" description="Maximum saved query records before older activity is removed.">
+            <AdminField id="review-max-queries" label="Maximum queries" description="Keep up to this many searches across the queue.">
               <input id="review-max-queries" name="review-max-queries" type="number" inputMode="numeric" min="1" max="10000" value={adminDraft.reviewQueue?.maxQueries ?? settings?.reviewQueue.maxQueries ?? 500} onChange={(event) => setAdminDraft((current) => ({ ...current, reviewQueue: { ...current.reviewQueue, maxQueries: Number(event.target.value) } }))} />
             </AdminField>
           </SettingsGroup>
         </fieldset>
-        <AdminSaveBar dirty={props.adminDirtySections?.includes("preferences") ?? adminDirty} section="preferences" loading={adminLoading} loaded={adminLoaded} busy={busy} note="Changes apply to new Finder, sync, and review activity after saving." onDiscard={() => props.discardAdminChanges("preferences")} />
+        <AdminSaveBar error={props.saveError?.section === "preferences" ? props.saveError.message : undefined} dirty={props.adminDirtySections?.includes("preferences") ?? adminDirty} section="preferences" loading={adminLoading} loaded={adminLoaded} busy={busy} note="Changes apply to new Finder, sync, and review activity after saving." onDiscard={() => props.discardAdminChanges("preferences")} />
       </form>
 
       <section id="admin-access-panel" className="admin-section" aria-labelledby="admin-access-title" hidden={activeSection !== "access"}>
@@ -270,16 +328,16 @@ export function AdminView(props: {
             <input type="text" name="admin-username" autoComplete="username" value="moodarr-admin" readOnly hidden />
             <div className="panel-heading-row">
               <PanelTitle icon={<ShieldCheck size={18} aria-hidden="true" />} title="Admin session" />
-              <span className={authReady ? "admin-tag live" : "admin-tag warn"}><span className="tag-dot" aria-hidden="true" />{authReady ? "Protected" : "Needs session"}</span>
+              <span className={authReady ? "admin-tag live" : "admin-tag warn"}><span className="tag-dot" aria-hidden="true" />{authReady === undefined ? "Checking…" : authReady ? "Protected" : "Open access"}</span>
             </div>
-            <p className="panel-copy">The bundled UI uses an HTTP-only same-origin session. API clients can still authenticate with the admin-token header.</p>
+            <p className="panel-copy">{authReady === false ? "This instance allows admin access without a token." : "Lock Admin before sharing this browser. Signing out of Plex leaves Admin unlocked."}</p>
             <div className="status-list">
-              <StatusRow label="Session" ready={authReady} detail="Active" />
+              <StatusRow label="Admin token" ready={authReady} detail={authReady === undefined ? "Checking…" : authReady ? "Required" : "Not required"} />
               <StatusRow label="Automatic unlock" ready={!status?.admin.autoSession} detail={status?.admin.autoSession ? "On · trusted LAN only" : "Off"} />
             </div>
             <div className="admin-action-row access-actions">
-              {authSession?.authenticated ? <button type="button" onClick={() => void props.logout()} disabled={busy === "logout"}>{busy === "logout" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <SignOut size={16} aria-hidden="true" />}Sign Out</button> : null}
-              <button type="button" className="secondary-admin-button" onClick={() => void props.onLock()} disabled={busy === "admin-lock"}>{busy === "admin-lock" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <LockKey size={16} aria-hidden="true" />}Lock Admin</button>
+              {authSession?.authenticated ? <button type="button" onClick={() => void props.logout()} disabled={Boolean(busy)}>{busy === "logout" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <SignOut size={16} aria-hidden="true" />}Sign out of Plex</button> : null}
+              <button type="button" className="secondary-admin-button" onClick={() => void props.onLock()} disabled={Boolean(busy) || authReady === false}>{busy === "admin-lock" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <LockKey size={16} aria-hidden="true" />}Lock Admin</button>
             </div>
           </section>
 
@@ -293,14 +351,14 @@ export function AdminView(props: {
               <AdminField id="plex-auth-enabled" label="Plex sign-in" description="Let Plex users open Finder without the admin token.">
                 <AdminToggle id="plex-auth-enabled" name="plex-auth-enabled" checked={adminDraft.plexAuth?.enabled ?? false} onChange={(checked) => setAdminDraft((current) => ({ ...current, plexAuth: { ...current.plexAuth, enabled: checked } }))} />
               </AdminField>
-              <AdminField id="plex-auth-new-users" label="New Plex users" description="Allow first sign-in for Plex accounts with server access.">
+              <AdminField id="plex-auth-new-users" label="New Plex users" description={adminDraft.plexAuth?.enabled ? "Allow first sign-in for Plex accounts with server access." : "Enable Plex sign-in to allow new accounts."}>
                 <AdminToggle id="plex-auth-new-users" name="plex-auth-new-users" checked={adminDraft.plexAuth?.allowNewUsers ?? true} disabled={!adminDraft.plexAuth?.enabled} onChange={(checked) => setAdminDraft((current) => ({ ...current, plexAuth: { ...current.plexAuth, allowNewUsers: checked } }))} />
               </AdminField>
             </fieldset>
-            <AdminSaveBar dirty={props.adminDirtySections?.includes("access") ?? adminDirty} section="access" loading={adminLoading} loaded={adminLoaded} busy={busy} note="Policy changes apply after saving." onDiscard={() => props.discardAdminChanges("access")} />
+            <AdminSaveBar error={props.saveError?.section === "access" ? props.saveError.message : undefined} dirty={props.adminDirtySections?.includes("access") ?? adminDirty} section="access" loading={adminLoading} loaded={adminLoaded} busy={busy} note="Policy changes apply after saving." onDiscard={() => props.discardAdminChanges("access")} />
           </form>
 
-          <PlexUsersPanel users={adminUsers} busy={busy} openAiConfigurable={openAiConfigurable} onUpdateUser={props.updateAdminUser} />
+          <PlexUsersPanel users={adminUsers} loadFailed={Boolean(props.adminLoadErrors?.users)} busy={busy} openAiConfigurable={openAiConfigurable} onUpdateUser={props.updateAdminUser} />
         </div>
       </section>
 
@@ -320,12 +378,13 @@ function adminSectionFromHash(hash: string): AdminSection {
 function AdminSectionNavigation({
   activeSection,
   dirty,
-  onSelect
+  dirtySections = []
 }: {
   activeSection: AdminSection;
   dirty: boolean;
-  onSelect: (section: AdminSection) => void;
+  dirtySections?: AdminSettingsSection[];
 }) {
+  const unsaved = new Set<AdminSection>(dirtySections);
   return (
     <div className="admin-section-nav-shell">
       <nav className="admin-section-nav" aria-label="Admin sections">
@@ -337,10 +396,12 @@ function AdminSectionNavigation({
               href={`#admin-${section.id}`}
               className={activeSection === section.id ? "active" : undefined}
               aria-current={activeSection === section.id ? "page" : undefined}
-              onClick={() => onSelect(section.id)}
+              aria-controls={`admin-${section.id}-panel`}
+              aria-describedby={unsaved.has(section.id) ? "admin-draft-status" : undefined}
             >
               <Icon size={16} aria-hidden="true" />
               {section.label}
+              {unsaved.has(section.id) ? <span aria-hidden="true">*</span> : null}
             </a>
           );
         })}
@@ -349,16 +410,15 @@ function AdminSectionNavigation({
         <span>Admin section</span>
         <select
           value={activeSection}
-          onChange={(event) => {
-            const nextSection = event.target.value as AdminSection;
-            onSelect(nextSection);
-            window.location.hash = `admin-${nextSection}`;
-          }}
+          aria-describedby={dirty ? "admin-draft-status" : undefined}
+          onChange={(event) => { window.location.hash = `admin-${event.target.value}`; }}
         >
-          {adminSections.map((section) => <option key={section.id} value={section.id}>{section.label}</option>)}
+          {adminSections.map((section) => (
+            <option key={section.id} value={section.id}>{section.label}{unsaved.has(section.id) ? " *" : ""}</option>
+          ))}
         </select>
       </label>
-      {dirty ? <span className="admin-tag warn admin-draft-tag">Unsaved changes</span> : null}
+      {dirty ? <span id="admin-draft-status" role="status" className="admin-tag warn admin-draft-tag">* Unsaved changes</span> : null}
     </div>
   );
 }
@@ -366,7 +426,7 @@ function AdminSectionNavigation({
 function AdminSectionHeader({ id, title, description }: { id: string; title: string; description: string }) {
   return (
     <header className="admin-section-header">
-      <h2 id={id}>{title}</h2>
+      <h2 id={id} tabIndex={-1}>{title}</h2>
       <p>{description}</p>
     </header>
   );
@@ -432,16 +492,124 @@ function AdminToggle({
   );
 }
 
-function IntegrationReadiness({ ready, children }: { ready: boolean; children: ReactNode }) {
+function serverAddressError(value: string, required: boolean) {
+  if (!value.trim()) return required ? "Enter the server URL." : "";
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "Start the address with http:// or https://.";
+    if (url.username || url.password) return "Remove the username and password from the address.";
+    if (url.search || url.hash) return "Remove the query string and fragment from the address.";
+    return "";
+  } catch {
+    return "Enter a full address starting with http:// or https://.";
+  }
+}
+
+function ServerUrlField({ id, label, description, placeholder, required = false, value = "", onChange }: {
+  id: string;
+  label: string;
+  description: string;
+  placeholder: string;
+  required?: boolean;
+  value?: string;
+  onChange: (value: string) => void;
+}) {
+  const [touched, setTouched] = useState(false);
+  const error = serverAddressError(value, required);
+  const showError = touched && Boolean(error);
   return (
-    <div className={ready ? "test-line ready" : "test-line"} role="status" aria-live="polite">
-      {ready ? <CheckCircle size={15} aria-hidden="true" /> : <WarningCircle size={15} aria-hidden="true" />}
-      {children}
-    </div>
+    <AdminField id={id} label={label} description={description}>
+      <input
+        id={id}
+        name={id}
+        type="url"
+        inputMode="url"
+        autoComplete="off"
+        spellCheck={false}
+        required={required}
+        placeholder={placeholder}
+        value={value}
+        ref={(field) => { field?.setCustomValidity(error); }}
+        aria-invalid={showError || undefined}
+        aria-describedby={showError ? `${id}-error` : undefined}
+        onBlur={() => setTouched(true)}
+        onInvalid={() => setTouched(true)}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {showError ? <span className="admin-form-error" id={`${id}-error`} role="alert">{error}</span> : null}
+    </AdminField>
   );
 }
 
+function IntegrationCredential({
+  service, fixtureMode, configured, savedUrl, draftUrl, value, onChange
+}: {
+  service: "Plex" | "Seerr";
+  fixtureMode: boolean;
+  configured: boolean;
+  savedUrl?: string;
+  draftUrl?: string;
+  value?: string;
+  onChange: (value?: string) => void;
+}) {
+  const plex = service === "Plex";
+  const id = plex ? "plex-token" : "seerr-api-key";
+  const credential = plex ? "token" : "key";
+  const changed = configured && draftUrl !== undefined && !sameServer(savedUrl, draftUrl);
+  const reusable = configured && !changed;
+  const required = !fixtureMode && !reusable;
+  const [touched, setTouched] = useState(false);
+  const showError = touched && required && !value;
+  const description = changed
+    ? fixtureMode
+      ? `Saving a different server clears the stored ${credential} unless you replace it.`
+      : plex ? "Enter a token for the new Plex server." : "Enter an API key for the new Seerr server."
+    : reusable ? `Leave blank to keep the configured ${credential}.`
+      : fixtureMode ? "Optional while fixture mode is active." : "Required for live data.";
+  const ready = Boolean(fixtureMode || (draftUrl && !serverAddressError(draftUrl, true) && (reusable || value)));
+  return (
+    <>
+      <AdminField id={id} label={plex ? "Plex token" : "API key"} description={description}>
+        <span className="field-wrap field-with-state">
+          <input
+            id={id}
+            name={id}
+            value={value ?? ""}
+            type="password"
+            autoComplete="off"
+            required={required}
+            aria-invalid={showError || undefined}
+            aria-describedby={showError ? `${id}-error` : undefined}
+            onBlur={() => setTouched(true)}
+            onInvalid={() => setTouched(true)}
+            onChange={(event) => onChange(event.target.value || undefined)}
+            placeholder={reusable ? "Configured…" : required ? "Required…" : "Optional…"}
+          />
+          <ConfigState configured={Boolean(value) || reusable || fixtureMode} label={value ? "On save" : reusable ? "Configured" : "Optional"} />
+        </span>
+        {showError ? <span className="admin-form-error" id={`${id}-error`} role="alert">Enter the {plex ? "Plex token" : "Seerr API key"} to save.</span> : null}
+      </AdminField>
+      <div className={ready ? "test-line ready" : "test-line"} role="status" aria-live="polite">
+        {ready ? <CheckCircle size={15} aria-hidden="true" /> : <WarningCircle size={15} aria-hidden="true" />}
+        {fixtureMode
+          ? plex ? "Fixture library data active" : "Fixture request data active"
+          : `Base URL and ${plex ? "token" : "API key"} ${ready ? "supplied" : "required"}`}
+      </div>
+    </>
+  );
+}
+
+function sameServer(savedUrl: string | undefined, draftUrl: string) {
+  if (!savedUrl) return false;
+  try {
+    return new URL(savedUrl).origin === new URL(draftUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 function AdminSaveBar({
+  error,
   dirty,
   loading,
   loaded,
@@ -451,6 +619,7 @@ function AdminSaveBar({
   section
 }: {
   section: AdminSettingsSection;
+  error?: string;
   dirty: boolean;
   loading: boolean;
   loaded: boolean;
@@ -459,11 +628,13 @@ function AdminSaveBar({
   onDiscard: () => void;
 }) {
   return (
-    <div className="admin-save-bar">
-      <span>{loading ? "Loading settings…" : dirty ? note : "Settings are up to date."}</span>
+    <div className={dirty ? "admin-save-bar has-edits" : "admin-save-bar"}>
+      {dirty && error ? <span className="admin-form-error" role="alert">{error}</span> : (
+        <span role="status">{loading ? "Loading settings…" : !loaded ? "Settings unavailable." : dirty ? note : "Settings are up to date."}</span>
+      )}
       <div>
-        <button type="button" className="secondary-admin-button" onClick={onDiscard} disabled={Boolean(busy) || !dirty}>Discard {section === "access" ? "sign-in changes" : section}</button>
-        <button type="submit" disabled={busy === "admin-save" || loading || !loaded || !dirty}>
+        <button type="button" className="secondary-admin-button" onClick={onDiscard} disabled={Boolean(busy) || loading || !dirty}>Discard {section === "access" ? "sign-in changes" : section}</button>
+        <button type="submit" disabled={Boolean(busy) || loading || !loaded || !dirty}>
           {busy === "admin-save" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <FloppyDisk size={16} aria-hidden="true" />}
           Save {section === "access" ? "Plex sign-in" : section}
         </button>
@@ -504,22 +675,129 @@ function ConnectionTest({ service, busy, dirty, runAction, lastSync, settingsKey
 }) {
   const [result, setResult] = useState<{ ok: boolean; message: string; time: string; settingsKey?: AdminSettings | null } | null>(null);
   const currentResult = result?.settingsKey === settingsKey ? result : null;
-  return <div className="connection-test">
-    <button type="button" disabled={Boolean(busy) || dirty} onClick={async () => {
-      const checked = await runAction(`${service.toLowerCase()}-test`, service === "Plex" ? moodarrApi.testPlex : moodarrApi.testSeerr, (value) => value.message);
-      setResult({ ok: Boolean(checked?.ok), message: checked?.message ?? "Connection test could not finish. Try again.", time: new Date().toLocaleTimeString(), settingsKey });
-    }}>Test saved {service} connection</button>
-    <p role="status">{dirty ? "Save connection changes before testing." : currentResult ? `${currentResult.ok ? "Test passed" : "Test failed"} at ${currentResult.time}: ${currentResult.message}` : "Not tested in this session."}</p>
-    <p>Last sync: {formatDate(lastSync)}</p>
-  </div>;
+  const action = `${service.toLowerCase()}-test`;
+  const testing = busy === action;
+  const testConnection = async () => {
+    const checked = await runAction(action, service === "Plex" ? moodarrApi.testPlex : moodarrApi.testSeerr, (value) => value.message);
+    setResult({
+      ok: Boolean(checked?.ok),
+      message: checked?.message ?? "Connection test could not finish. Try again.",
+      time: new Date().toLocaleTimeString(),
+      settingsKey
+    });
+  };
+  let resultLabel = "Not tested in this session.";
+  if (testing) resultLabel = `Checking ${service}…`;
+  else if (dirty) resultLabel = "Save connection changes before testing.";
+  else if (currentResult) resultLabel = `${currentResult.ok ? "Test passed" : "Test failed"} at ${currentResult.time} · ${currentResult.message}`;
+  return (
+    <div className="connection-test">
+      <button type="button" className="secondary-admin-button" disabled={Boolean(busy) || dirty} onClick={() => void testConnection()}>
+        {testing ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <PlugsConnected size={16} aria-hidden="true" />}
+        Test saved {service} connection
+      </button>
+      <p role="status" className={!testing && !dirty && currentResult?.ok === false ? "admin-form-error" : undefined}>{resultLabel}</p>
+      <p>Last sync · {formatDate(lastSync)}</p>
+    </div>
+  );
+}
+
+function LibraryGuide({
+  fixtureMode, serversSaved, stats, syncStatus, loadFailed, busy, onSync, onOpenFinder
+}: {
+  fixtureMode: boolean;
+  serversSaved: boolean;
+  stats: LibraryStats | null;
+  syncStatus: SyncStatus | null;
+  loadFailed: boolean;
+  busy: string;
+  onSync: () => Promise<void>;
+  onOpenFinder?: () => void;
+}) {
+  const running = syncStatus?.running || busy === "admin-sync";
+  const setupNeeded = !fixtureMode && !serversSaved;
+  const populated = Boolean(stats?.totalItems);
+  const failed = syncStatus?.lastResult?.ok === false;
+  const canOpen = populated && onOpenFinder;
+  let heading = "Sync your library";
+  let detail = "Start a sync to bring Plex titles into Finder. You can schedule future updates below.";
+  if (running) {
+    heading = "Sync in progress";
+    detail = syncStatus?.running ? syncStateLabel(syncStatus) : "Starting the sync…";
+  } else if (loadFailed || !syncStatus) {
+    heading = loadFailed ? "Sync status unavailable" : "Checking your library…";
+    detail = loadFailed ? "Retry sync status before starting another run." : "Checking the current sync and schedule.";
+  } else if (fixtureMode) {
+    heading = serversSaved ? "Your servers are saved" : "Bring your library to Moodarr";
+    detail = serversSaved
+      ? "Turn off fixture mode in Preferences, test your saved connections and sync your library."
+      : "Connect Plex for movies and series and Seerr for requests. Sync Now loads sample titles until you switch to live data.";
+  } else if (setupNeeded) {
+    heading = "Finish connecting your servers";
+    detail = "Save the Plex and Seerr addresses and credentials before syncing.";
+  } else if (failed) {
+    heading = "The last sync failed";
+    detail = "Check the last result below and test your saved connections before retrying.";
+  } else if (!stats) {
+    heading = "Library counts unavailable";
+    detail = "Check the latest sync result below or refresh the page to reload counts.";
+  } else if (populated) {
+    heading = `${stats.totalItems.toLocaleString()} ${stats.totalItems === 1 ? "title" : "titles"} in your library`;
+    detail = stats.lastLibrarySync ? `Last Plex sync · ${formatDate(stats.lastLibrarySync)}` : "Run a sync to refresh your Plex library.";
+  }
+  const showSetup = Boolean(syncStatus) && !loadFailed && !running && (fixtureMode || setupNeeded);
+  return (
+    <section className="admin-panel admin-library-guide" aria-labelledby="library-guide-title">
+      <div className="admin-guide-intro">
+        <div className="admin-guide-label">
+          <Database size={16} aria-hidden="true" />
+          {fixtureMode ? "Sample library" : "Library"}
+        </div>
+        <div role="status" aria-atomic="true">
+          <h3 id="library-guide-title">{heading}</h3>
+          <p>{detail}</p>
+        </div>
+        <div className="admin-action-row">
+          {showSetup ? (
+            <a className="admin-setup-action" href={serversSaved ? "#admin-preferences" : "#admin-connections"}>
+              <PlugsConnected size={18} aria-hidden="true" />
+              {serversSaved ? "Use live servers" : "Connect servers"}
+            </a>
+          ) : null}
+          {canOpen ? (
+            <button type="button" className={showSetup ? "secondary-admin-button" : undefined} disabled={Boolean(busy)} onClick={onOpenFinder}>
+              <MagnifyingGlass size={17} aria-hidden="true" />Open Finder
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={showSetup || canOpen ? "secondary-admin-button" : undefined}
+            onClick={() => void onSync()}
+            disabled={Boolean(busy) || !syncStatus || loadFailed || running || setupNeeded}
+          >
+            {running ? <SpinnerGap size={17} className="spin" aria-hidden="true" /> : <ArrowClockwise size={17} aria-hidden="true" />}
+            Sync Now
+          </button>
+        </div>
+      </div>
+      <div className="metric-grid">
+        <Metric label="All titles" value={stats?.totalItems.toLocaleString() ?? "—"} />
+        <Metric label="On Plex" value={stats?.availableInPlex.toLocaleString() ?? "—"} />
+        <Metric label="Requestable" value={stats?.requestable.toLocaleString() ?? "—"} />
+        <Metric label="Partial" value={stats?.partiallyAvailable.toLocaleString() ?? "—"} />
+      </div>
+    </section>
+  );
 }
 
 function HealthPanel({
+  dirty,
   status,
   stats,
   busy,
   runAction
 }: {
+  dirty: boolean;
   status: ConfigStatusResponse | null;
   stats: LibraryStats | null;
   busy: string;
@@ -537,20 +815,16 @@ function HealthPanel({
           detail={!status ? "Checking…" : (status.ai.providerPolicy === "none" || status.ai.provider === "none") ? "Local ranking" : status.ai.configured ? "Provider configured" : "Needs configuration"}
         />
       </div>
-      <div className="metric-grid">
-        <Metric label="Items" value={stats ? stats.totalItems : "—"} />
-        <Metric label="Plex" value={stats ? stats.availableInPlex : "—"} />
-        <Metric label="Requestable" value={stats ? stats.requestable : "—"} />
-        <Metric label="Partial" value={stats ? stats.partiallyAvailable : "—"} />
-      </div>
+      <a className="admin-step-link" href="#admin-connections">Manage connections <ArrowRight size={16} aria-hidden="true" /></a>
+      {dirty ? <p className="panel-copy">Save or discard your connection changes before testing.</p> : null}
       <div className="admin-action-row health-actions">
-        <button type="button" onClick={() => void runAction("plex-test", moodarrApi.testPlex, (result) => result.message)} disabled={Boolean(busy)}>
+        <button type="button" onClick={() => void runAction("plex-test", moodarrApi.testPlex, (result) => result.message)} disabled={Boolean(busy) || dirty}>
           {busy === "plex-test" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <CheckCircle size={16} aria-hidden="true" />}
-          Test Plex
+          {status?.fixtureMode ? "Test sample Plex" : "Test Plex"}
         </button>
-        <button type="button" className="secondary-admin-button" onClick={() => void runAction("seerr-test", moodarrApi.testSeerr, (result) => result.message)} disabled={Boolean(busy)}>
+        <button type="button" className="secondary-admin-button" onClick={() => void runAction("seerr-test", moodarrApi.testSeerr, (result) => result.message)} disabled={Boolean(busy) || dirty}>
           {busy === "seerr-test" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <CheckCircle size={16} aria-hidden="true" />}
-          Test Seerr
+          {status?.fixtureMode ? "Test sample Seerr" : "Test Seerr"}
         </button>
       </div>
       <div className="sync-times">
@@ -613,11 +887,13 @@ function RuntimePanel({
 
 function PlexUsersPanel({
   users,
+  loadFailed,
   busy,
   openAiConfigurable,
   onUpdateUser
 }: {
   users: AuthUser[];
+  loadFailed: boolean;
   busy: string;
   openAiConfigurable: boolean;
   onUpdateUser: (user: AuthUser, update: AdminUserUpdate) => Promise<void>;
@@ -627,10 +903,12 @@ function PlexUsersPanel({
     <section className="admin-panel admin-users-panel">
       <div className="panel-heading-row">
         <PanelTitle icon={<Users size={18} aria-hidden="true" />} title="Plex users" />
-        <span className="admin-tag">{enabledUsers} active · {users.length} total</span>
+        <span className={loadFailed ? "admin-tag warn" : "admin-tag"}>{loadFailed ? "Users unavailable" : `${enabledUsers} active · ${users.length} total`}</span>
       </div>
       <p className="panel-copy">Capabilities apply immediately to each Plex account. Access policy above controls whether new accounts can sign in.</p>
-      {users.length === 0 ? (
+      {loadFailed ? (
+        <p className="mini-empty">Retry users before changing permissions.</p>
+      ) : users.length === 0 ? (
         <p className="mini-empty">No Plex users have signed in yet.</p>
       ) : (
         <div className="user-list" role="list">
@@ -643,14 +921,14 @@ function PlexUsersPanel({
                   <strong>{displayUserName(user)}</strong>
                   <small>{user.lastLoginAt ? `Last ${formatDate(user.lastLoginAt)}` : "Never signed in"} · {requestCountLabel(user.requestCount)}</small>
                 </div>
-                <div className="user-capabilities" aria-label={`Capabilities for ${displayUserName(user)}`}>
+                <div className="user-capabilities" role="group" aria-label={`Capabilities for ${displayUserName(user)}`}>
                   <label title="Allow Seerr request creation">
                     <input
                       type="checkbox"
                       aria-label={`${displayUserName(user)} · request permission`}
                       checked={user.canRequest}
                       onChange={(event) => void onUpdateUser(user, { canRequest: event.target.checked })}
-                      disabled={actionBusy || !user.enabled}
+                      disabled={Boolean(busy) || !user.enabled}
                     />
                     Request
                   </label>
@@ -661,12 +939,12 @@ function PlexUsersPanel({
                         aria-label={`${displayUserName(user)} · AI permission`}
                         checked={user.canUseAi}
                         onChange={(event) => void onUpdateUser(user, { canUseAi: event.target.checked })}
-                        disabled={actionBusy || !user.enabled}
+                        disabled={Boolean(busy) || !user.enabled}
                       />
                       AI
                     </label>
                   ) : null}
-                  <button type="button" aria-label={`${user.enabled ? "Disable" : "Enable"} ${displayUserName(user)}`} onClick={() => void onUpdateUser(user, { enabled: !user.enabled })} disabled={actionBusy}>
+                  <button type="button" aria-label={`${user.enabled ? "Disable" : "Enable"} ${displayUserName(user)}`} onClick={() => void onUpdateUser(user, { enabled: !user.enabled })} disabled={Boolean(busy)}>
                     {actionBusy ? <SpinnerGap size={13} className="spin" aria-hidden="true" /> : user.enabled ? "Disable" : "Enable"}
                   </button>
                 </div>
@@ -681,49 +959,46 @@ function PlexUsersPanel({
 
 function SyncPanel({
   syncStatus,
+  loadFailed,
   busy,
   openAiConfigurable,
-  runAction,
-  onSync
+  runAction
 }: {
   syncStatus: SyncStatus | null;
+  loadFailed: boolean;
   busy: string;
   openAiConfigurable: boolean;
   runAction: <T>(name: string, action: () => Promise<T>, message: (result: T) => string) => Promise<T | undefined>;
-  onSync: () => Promise<void>;
 }) {
   return (
     <section className="admin-panel admin-sync-panel">
       <div className="panel-heading-row">
         <PanelTitle icon={<Stack size={18} aria-hidden="true" />} title="Sync" />
-        <span className={syncStatus?.enabled ? "admin-tag live" : "admin-tag warn"}>
+        <span className={syncStatus?.enabled ? "admin-tag live" : "admin-tag"}>
           <span className="tag-dot" aria-hidden="true" />
-          {!syncStatus ? "Loading…" : syncStatus.enabled ? `Every ${syncStatus.intervalMinutes}m` : "Disabled"}
+          {!syncStatus ? loadFailed ? "Unavailable" : "Loading…" : syncStatus.enabled ? "Automatic sync on" : "Automatic sync off"}
         </span>
       </div>
       <div className="metric-grid sync-metrics">
-        <Metric label="Next sync" value={!syncStatus ? "—" : syncStatus.nextRunAt ? formatShortTime(syncStatus.nextRunAt) : "Off"} />
-        <Metric label="Interval" value={syncStatus ? syncStatus.intervalMinutes : "—"} />
+        <Metric label="Next sync" value={!syncStatus ? "—" : syncStatus.nextRunAt ? formatDate(syncStatus.nextRunAt) : "Off"} />
+        <Metric label="Interval" value={syncStatus?.intervalMinutes ? `${syncStatus.intervalMinutes} min` : "—"} />
         <Metric label="Seerr sync" value={!syncStatus ? "—" : syncStatus.syncSeerr ? "On" : "Off"} />
         <Metric label="State" value={syncStateLabel(syncStatus)} />
       </div>
-	      <div className="admin-sync-summary">
-	        <RuntimeFact label="Last result" value={syncLastResultLabel(syncStatus)} />
-	        {openAiConfigurable ? (
-	          <button type="button" className="secondary-admin-button" onClick={() => void runAction("embedding-warmup", () => moodarrApi.warmEmbeddings(), embeddingWarmupMessage)} disabled={Boolean(busy)}>
-	            {busy === "embedding-warmup" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <Sparkle size={16} aria-hidden="true" />}
-	            Warm embeddings
-	          </button>
-	        ) : null}
-	        <button type="button" onClick={() => void onSync()} disabled={Boolean(busy) || Boolean(syncStatus?.running)}>
-	          {busy === "admin-sync" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <Stack size={16} aria-hidden="true" />}
-	          Sync Now
-	        </button>
-	      </div>
-        <p className="runtime-note">
-          Stale quarantines clear only after both phases complete; reproduced conflicts remain blocked.
-        </p>
-      <SyncHistory history={syncStatus?.history} />
+      <div className="admin-sync-summary">
+        <RuntimeFact label="Last result" value={syncStatus ? syncLastResultLabel(syncStatus) : "—"} />
+        {openAiConfigurable ? (
+          <button type="button" className="secondary-admin-button" onClick={() => void runAction("embedding-warmup", () => moodarrApi.warmEmbeddings(), embeddingWarmupMessage)} disabled={Boolean(busy)}>
+            {busy === "embedding-warmup" ? <SpinnerGap size={16} className="spin" aria-hidden="true" /> : <Sparkle size={16} aria-hidden="true" />}
+            Warm embeddings
+          </button>
+        ) : null}
+      </div>
+      <a className="admin-step-link" href="#admin-preferences">Edit sync schedule <ArrowRight size={16} aria-hidden="true" /></a>
+      {syncStatus?.lastResult && (syncIdentityConflictCount(syncStatus.lastResult) > 0 || syncStatus.lastResult.identityQuarantinesCleared) ? (
+        <p className="runtime-note">Stale quarantines clear only after both phases complete; reproduced conflicts remain blocked.</p>
+      ) : null}
+      {syncStatus ? <SyncHistory history={syncStatus.history} /> : null}
     </section>
   );
 }
@@ -798,13 +1073,15 @@ function SyncHistory({ history }: { history: SyncStatus["history"] | undefined }
   }
 
   return (
-    <div className="history-list" aria-label="Recent sync history">
+    <div className="history-list" role="list" aria-label="Recent sync history">
       {runs.map((run) => (
-        <div className="history-row" key={`${run.label}-${run.id}`}>
-          <span className={run.status === "ok" ? "dot ready" : "dot"} />
+        <div className="history-row" role="listitem" key={`${run.label}-${run.id}`}>
+          <span className={run.status === "ok" ? "dot ready" : "dot"} aria-hidden="true" />
           <div>
             <strong>{run.label}</strong>
-            <span>{run.error ? run.error : `${run.itemCount} items from ${run.source}`}</span>
+            <span>{run.status === "ok"
+              ? `Complete · ${run.itemCount} ${run.itemCount === 1 ? "item" : "items"} from ${run.source}`
+              : `Failed · ${run.error || "Check the server logs."}`}</span>
           </div>
           <em>{formatDate(run.startedAt)}</em>
         </div>
@@ -817,11 +1094,6 @@ function SyncHistory({ history }: { history: SyncStatus["history"] | undefined }
 function formatDate(value?: string) {
   if (!value) return "not synced";
   return new Date(value).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-}
-
-function formatShortTime(value?: string) {
-  if (!value) return "not synced";
-  return new Date(value).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
 function syncResultMessage(result: SyncRunResult) {

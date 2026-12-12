@@ -10,19 +10,20 @@ import {
   queuedSearchApiTimeoutMs,
   unauthorizedApiEvent
 } from "../src/client/api";
+import type { RequestPreview } from "../src/shared/types";
 
-function mockJsonResponse(body: unknown) {
+function mockJsonResponse(body: unknown, status = 200) {
   const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>();
   fetchMock.mockImplementation(async (input, init) => {
     void input;
     void init;
-    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
 
-describe("Moodarr client admin API", () => {
+describe("Moodarr client API", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -65,6 +66,46 @@ describe("Moodarr client admin API", () => {
     );
 
     await expect(moodarrApi.runSync()).rejects.toThrow("Sync is already running.");
+  });
+
+  const blockedPreview: RequestPreview = {
+    canRequest: false,
+    blockedReason: "Seerr already has request status approved.",
+    requestMode: "attempt",
+    seerrAvailabilityChecked: false,
+    requiresConfirmation: true,
+    confirmationPhrase: "REQUEST HARBOR LIGHTS",
+    confirmationToken: "a".repeat(64),
+    request: { mediaType: "tv", mediaId: 42, title: "Harbor Lights", seasons: [2] },
+    item: {
+      id: "tv-42", title: "Harbor Lights", mediaType: "tv", genres: [], ratings: {}, posterUrl: "/poster",
+      availabilityGroup: "already_requested", availabilityExplanation: "Requested.", matchExplanation: "", score: 0
+    }
+  };
+
+  it("returns a blocked 409 preview for the selected card without treating creation conflicts as success", async () => {
+    const fetchMock = mockJsonResponse(blockedPreview, 409);
+    await expect(moodarrApi.previewRequest({ itemId: "tv-42", seasons: [2] })).resolves.toEqual(blockedPreview);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await expect(moodarrApi.createRequest({
+      itemId: "tv-42", mediaType: "tv", tmdbId: 42, seasons: [2], confirmed: true,
+      confirmationPhrase: blockedPreview.confirmationPhrase, confirmationToken: blockedPreview.confirmationToken
+    })).rejects.toMatchObject({ name: "MoodarrApiError", status: 409 });
+  });
+
+  it.each([
+    { label: "access denied", status: 403, body: blockedPreview },
+    { label: "unrelated conflict", status: 409, body: { error: "Unrelated conflict." } },
+    { label: "incomplete preview", status: 409, body: { canRequest: false, blockedReason: "Missing preview fields." } },
+    { label: "actionable preview", status: 409, body: { ...blockedPreview, canRequest: true } },
+    { label: "proxy markup", status: 409, body: { ...blockedPreview, blockedReason: "<html>proxy</html>" } },
+    { label: "different item", status: 409, body: { ...blockedPreview, item: { ...blockedPreview.item, id: "other" } } },
+    { label: "different seasons", status: 409, body: { ...blockedPreview, request: { ...blockedPreview.request, seasons: [3] } } }
+  ])("preserves HTTP preview errors for $label", async ({ status, body }) => {
+    mockJsonResponse(body, status);
+    await expect(moodarrApi.previewRequest({ itemId: "tv-42", seasons: [2] })).rejects.toMatchObject({
+      name: "MoodarrApiError", status, body
+    });
   });
 
   it("preserves the HTTP status and structured JSON error body", async () => {

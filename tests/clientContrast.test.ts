@@ -1,32 +1,27 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const styles = readFileSync(new URL("../src/client/styles.css", import.meta.url), "utf8");
+const styles = ["styles.css", "features/finder/FinderView.css", "features/finder/ResultCard.css"]
+  .map(file => readFileSync(new URL(`../src/client/${file}`, import.meta.url), "utf8")).join("\n");
 
 describe("Client action contrast", () => {
-  it("keeps the text-only Plex action fully opaque and above the WCAG AA threshold", () => {
-    expect(styles).toMatch(/\.plex-tab,\s*\.seerr-tab,\s*\.request-tab\s*\{[^}]*opacity:\s*1;/s);
-    expect(contrastRatio("#e5a00d", "#1f2523")).toBeGreaterThanOrEqual(4.5);
+  it("keeps the leading Plex and request actions opaque with dark labels", () => {
+    expect(styles).toMatch(/\.result-card\.pick-card\s*\{[^}]*opacity:\s*1;/s);
+    for (const [action, background] of [["plex-tab", "plex"], ["request-tab", "warn"]] as const) {
+      expect(styles).toContain(`.pick-lead .pick-actions .${action} {
+  background: var(--${background});
+  color: var(--warn-ink);`);
+      expect(contrastRatio(cssToken(background), cssToken("warn-ink"))).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrastRatio(cssToken("warn-soft"), cssToken("warn-ink"))).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("keeps request text above the WCAG AA normal-text contrast threshold", () => {
-    const warning = cssToken("warn");
-    const warningInk = cssToken("warn-ink");
-
-    expect(styles).toMatch(/\.request-tab\s*\{[^}]*color:\s*var\(--warn-ink\)/s);
-    expect(styles).toMatch(/\.seerr-tab,\s*\.request-tab\s*\{[^}]*opacity:\s*1;/s);
-    expect(contrastRatio(warning, warningInk)).toBeGreaterThanOrEqual(4.5);
-  });
-
-  it("keeps Seerr text above the WCAG AA threshold in resting and interactive states", () => {
-    const seerr = cssToken("seerr");
-    const seerrHover = cssToken("seerr-hover");
-
-    expect(styles).toMatch(
-      /\.result-card:hover \.seerr-tab,\s*\.seerr-tab:hover,\s*\.seerr-tab:focus-visible\s*\{[^}]*background:\s*var\(--seerr-hover\);[^}]*filter:\s*none;/s,
-    );
-    expect(contrastRatio(seerr, "#ffffff")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio(seerrHover, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+  it("keeps Seerr and secondary actions legible at rest and on hover", () => {
+    expect(styles).toMatch(/\.pick-lead \.pick-actions :is\(\.plex-tab, \.seerr-tab, \.request-tab\)\s*\{[^}]*background:\s*var\(--control\);[^}]*color:\s*var\(--panel\);/s);
+    expect(styles).toMatch(/\.pick-card \.pick-actions :is\(\.plex-tab, \.seerr-tab, \.request-tab\)\s*\{[^}]*color:\s*var\(--ink\);[^}]*background:\s*var\(--panel\);/s);
+    expect(contrastRatio(cssToken("control"), cssToken("panel"))).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(cssToken("ink"), cssToken("panel"))).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(cssToken("ink"), cssToken("panel-soft"))).toBeGreaterThanOrEqual(4.5);
   });
 
   it("uses an AA foreground for accent-soft active and status states", () => {
@@ -34,10 +29,10 @@ describe("Client action contrast", () => {
     const control = cssToken("control");
 
     for (const selector of [
-      /\.rated-toggle\.active,\s*\.view-toggle\.active/,
+      /\.rated-toggle\.active/,
       /\.refinement-options button:hover/,
-      /\.composer-actions \.voice-button\.listening/,
-      /\.feedback-actions button\.active\.positive/,
+      /\.finder-voice\[aria-pressed=true\]/,
+      /\.result-card\.pick-card button\[aria-pressed="true"\]/,
       /\.admin-tag\.live/,
       /\.legend-badge\.seerr/,
       /\.field-state\.set/,
@@ -46,8 +41,8 @@ describe("Client action contrast", () => {
       expect(styles).toMatch(new RegExp(`${selector.source}\\s*\\{[^}]*background:\\s*var\\(--accent-soft\\);[^}]*color:\\s*var\\(--control\\);`, "s"));
     }
     expect(contrastRatio(accentSoft, control)).toBeGreaterThanOrEqual(4.5);
-    expect(styles.indexOf(".composer-actions .voice-button.listening")).toBeGreaterThan(
-      styles.indexOf(".composer-actions .voice-button {")
+    expect(styles.indexOf(".finder-voice[aria-pressed=true]")).toBeGreaterThan(
+      styles.indexOf(".finder-voice {")
     );
   });
 });

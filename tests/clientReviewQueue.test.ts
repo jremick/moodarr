@@ -83,6 +83,46 @@ describe("Review Queue states", () => {
     expect(markup).toContain('aria-busy="true"');
   });
 
+  it("labels stale cards after a failed refresh without presenting those counts as fresh", () => {
+    const markup = renderReviewQueue({ loadState: { status: "reviewed", phase: "error" } });
+    expect(markup).toContain("Could not update the queue. Showing the last loaded reviews.");
+    expect(markup).toContain("A quiet reviewed query");
+    expect(markup).not.toContain("No queries in this view.");
+  });
+
+  it("counts only loaded entries, keeping redactions out of the Pending total", () => {
+    const pending = { ...reviewedQueue.items[0], reviewedAt: undefined, moodFitRating: undefined, query: "A thoughtful comedy" };
+    const hidden = { ...pending, id: "hidden", query: "[redacted-query:a1b2c3d4e5f6]" };
+    const markup = renderReviewQueue({
+      status: "pending",
+      loadState: { status: "pending", phase: "loaded" },
+      queue: { status: "pending", count: 51, nextCursor: "next", items: [hidden, pending, { ...hidden, id: "empty", query: " " }] }
+    });
+    expect(markup).toContain(">Inbox</button>");
+    expect(markup).toContain("Loaded 3 of 51");
+    expect(markup).toContain("<span>Pending</span><strong>1</strong>");
+    expect(markup).toContain("<span>Inspect only</span><strong>2</strong>");
+    expect(markup.indexOf(pending.query)).toBeLessThan(markup.indexOf("Search intent unavailable"));
+    expect(markup.match(/>Save review<\/button>/g)).toHaveLength(1);
+    expect(markup).toContain("Choose a rating to save");
+    expect(markup).toContain("Refresh keeps drafts");
+    expect(markup).toContain("Reloading the page clears them.");
+  });
+
+  it("preserves newest-first ordering in All and distinguishes missing snapshots from zero matches", () => {
+    const hidden = { ...reviewedQueue.items[0], id: "private", query: "[redacted-query:abc]", results: [] };
+    const empty = { ...reviewedQueue.items[0], resultCount: 0, results: [] };
+    const markup = renderReviewQueue({
+      status: "all",
+      loadState: { status: "all", phase: "loaded" },
+      queue: { status: "all", count: 2, items: [hidden, empty] }
+    });
+    expect(markup.indexOf("Search intent unavailable")).toBeLessThan(markup.indexOf(empty.query));
+    expect(markup).toContain("No result details were retained.");
+    expect(markup).toContain("This search returned no results.");
+    expect(markup).not.toContain("Showing 0 of 0");
+  });
+
   it("distinguishes unloaded and empty queues", () => {
     const unavailableMarkup = renderReviewQueue({ queue: null, status: "pending", loadState: { status: "pending", phase: "error" } });
     const emptyMarkup = renderReviewQueue({
@@ -136,12 +176,17 @@ describe("Review edits and evidence", () => {
   });
 
   it("does not present a redacted query as rating evidence", () => {
-    const item = { ...reviewedQueue.items[0], query: "[redacted-query:123456789abc]" };
+    const item = { ...reviewedQueue.items[0], query: " [redacted-query:123456789abc] ", optimizedQuery: "Private rewrite" };
     expect(hasReviewIntent(item)).toBe(false);
     const markup = renderReviewQueue({ queue: { ...reviewedQueue, items: [item] } });
     expect(markup).toContain("Search intent unavailable");
     expect(markup).toContain("mood fit cannot be assessed");
-    expect(markup).toMatch(/class="review-save-button"[^>]*disabled=""/);
+    expect(markup).toContain("Inspect only");
+    expect(markup).not.toContain("Private rewrite");
+    expect(markup).not.toContain("redacted-query");
+    expect(markup).not.toContain("review-save-button");
+    expect(markup).not.toContain("Mood fit rating");
+    expect(markup).not.toContain("<textarea");
     expect(markup).toContain("Quiet and reflective.");
     expect(markup).toContain("Drama");
     expect(markup).toContain("Available in Plex");

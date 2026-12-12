@@ -33,6 +33,18 @@
 - Optional missing-title discovery from a separately downloaded, checksum-pinned Wikidata CC0 catalog asset.
 - Provisional server-side OpenAI brief parsing, embeddings, reranking, explanations, and refinement options for source development only; the official beta image excludes provider endpoints and cannot enable this path.
 
+## Finding something to watch
+
+In the source build, type a title or describe the mood directly in Finder. Try a time limit, an exclusion or a change of format. “Under 90 minutes” excludes 90, while “up to 90 minutes” includes it. Select **Together** to use the shared profile. Choose **Refine search** to keep the previous request, or edit the original sentence to replace it.
+
+The default view shows a leading pick and two alternatives. **On Plex only** narrows the current picks to fully available titles. If none qualify, you can search the library again. Expand the list to compare the remaining results in rank order. **Skip for now** affects this set of results and can be undone. Rating a title affects the selected profile. **Details** contains the synopsis, external links and additional feedback controls. A request always requires a preview and explicit confirmation.
+
+Open **Finder menu** for recent conversation, saved searches and settings. Saved searches stay in this browser, separated by Moodarr viewer or an explicitly unlocked admin on admin-only instances. They are readable by anyone with access to browser storage. Earlier unassigned saves remain in storage and are hidden because ownership is unknown.
+
+## Connecting a library
+
+Open **Admin → Overview → Connect servers**. Enter addresses reachable from the Moodarr server, provide the Plex token and Seerr API key, then save. When using sample data, turn off **Fixture mode** under **Preferences** after saving both connections. Test each saved server under **Connections**. Return to **Overview** and select **Sync Now** to load the library. Manual sync works with the automatic schedule off. Configure viewer access separately under **Access & Users**.
+
 ## Current Status
 
 Beta.10 is a security maintenance release for the Linux `amd64` web/server container and the preview MCP source. It filters credentials reflected in OpenAI output and Seerr descriptions, preserves confirmed Seerr request status, and updates the shipped Node 24 runtime. The MCP adapter adds browser approval for media requests and requires a separate deployment. See the [beta.10 release gates](docs/BETA10_RELEASE.md) and [GitHub Releases](https://github.com/jremick/moodarr/releases).
@@ -154,6 +166,8 @@ Integration and admin tokens are read by the backend only. They are not returned
 Optional Plex Watchlist actions store the signed-in user's Plex access token server-side so Moodarr can call Plex Discover on that user's behalf. That token stays in the private SQLite database and is not returned to clients.
 
 Container installs can also save integration settings through the Admin screen. They are written to `MOODARR_CONFIG_PATH`, which defaults to `/data/config.json` in the Docker image. Environment variables still take precedence on restart.
+
+Keep each integration’s URL and credential together in Admin or in the environment. When you change a server’s scheme, host or port, Admin clears the previous credential unless you provide a replacement. If the environment supplies only a token or key, a restart can pair it with the newly saved URL. Update or remove that override before restarting.
 
 When admin auth is enabled, private catalog reads, search, poster proxying, request previews, and request creation require either the admin token/session or a Plex user session when Plex sign-in is enabled. Admin writes, diagnostics, sync controls, and user management still require the admin token/session. Keep Moodarr LAN/VPN-only unless another authentication layer protects it.
 
