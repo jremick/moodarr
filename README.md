@@ -35,7 +35,9 @@
 
 ## Current Status
 
-Beta.10 is a security maintenance release for the Linux `amd64` web/server container and the preview MCP source. It filters credentials reflected in OpenAI output and Seerr descriptions, preserves confirmed Seerr request status, and updates the shipped Node 24 runtime. The MCP adapter adds browser approval for media requests and requires a separate deployment. See the [beta.10 release gates](docs/BETA10_RELEASE.md) and [GitHub Releases](https://github.com/jremick/moodarr/releases).
+Check [GitHub Releases](https://github.com/jremick/moodarr/releases) for published images and validation results. The `v0.1.0-beta.10` source tag alone does not establish that an image is available. See the [beta.10 release gates](docs/BETA10_RELEASE.md).
+
+The beta.10 source filters credentials reflected in OpenAI output and Seerr descriptions, preserves confirmed Seerr request status, and updates the Node 24 runtime for the Linux `amd64` container. The preview MCP adapter adds browser approval for media requests and requires a separate deployment.
 
 Known limitations:
 

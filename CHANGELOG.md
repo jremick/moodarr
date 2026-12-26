@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update Vite and Rolldown in both web builds, refresh the server and lint dependencies, and update the MCP adapter's Hono and Cloudflare tooling to address dependency advisories.
+
 ## 0.1.0-beta.10
 
 - Require browser approval before the preview MCP adapter submits a media request. Update its Hono dependencies.
