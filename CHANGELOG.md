@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update the Linux amd64 runtime to Node 24.24.0 with OpenSSL 3.5.10 and signed Wolfi glibc 2.44-r39. Verify the Node executable against the upstream release and check the loaded versions in the container smoke test.
 - Update Vite and Rolldown in both web builds, refresh the server and lint dependencies, and update the MCP adapter's Hono and Cloudflare tooling to address dependency advisories.
 
 ## 0.1.0-beta.10

@@ -2373,6 +2373,21 @@ includes("Dockerfile", 'io.moodarr.ai-provider-policy="${MOODARR_BUILD_AI_PROVID
 includes("Dockerfile", 'io.moodarr.tmdb-content-policy="${MOODARR_BUILD_TMDB_CONTENT_POLICY}"');
 includes("Dockerfile", "ARG MOODARR_BUILD_TMDB_CONTENT_POLICY=none");
 includes("Dockerfile", "node:24-bookworm-slim@sha256:");
+includes("Dockerfile", "COPY --from=runtime-download /usr/local/bin/node /usr/bin/node");
+includes("Dockerfile", "COPY --from=runtime-download /usr/local/LICENSE /usr/share/doc/node/LICENSE");
+if (!/^RUN echo '[0-9a-f]{64}  \/usr\/local\/bin\/node' \| sha256sum -c - /m.test(read("Dockerfile"))) {
+  failures.push("Verify the upstream Node executable checksum before copying it into the runtime");
+}
+const runtimeIndexHash = createHash("sha256").update(readFileSync(join(root, "docker/runtime-APKINDEX.tar.gz"))).digest("hex");
+includes("Dockerfile", `${runtimeIndexHash}  /apks/x86_64/APKINDEX.tar.gz`);
+const runtimeApks = read("docker/runtime-packages.lock").trim().split("\n").map(line => line.replace("=", "-") + ".apk");
+const runtimeChecksums = read("docker/runtime-packages.sha256").trim().split("\n");
+if (
+  runtimeApks.length !== runtimeChecksums.length || new Set(runtimeApks).size !== runtimeApks.length ||
+  runtimeChecksums.some((line, index) => /^[a-f0-9]{64}  (\S+\.apk)$/.exec(line)?.[1] !== runtimeApks[index])
+) {
+  failures.push("The runtime package versions and APK checksums must identify the same unique files in order");
+}
 for (const match of read("Dockerfile").matchAll(/^FROM\s+(\S+)/gm)) {
   if (match[1] !== "scratch" && !/@sha256:[0-9a-f]{64}$/.test(match[1]!)) {
     failures.push("Dockerfile external base images must use an immutable SHA-256 digest");
@@ -2392,7 +2407,9 @@ includes("scripts/smoke-container.ts", 'imageLabels["org.opencontainers.image.re
 includes("scripts/smoke-container.ts", 'imageLabels["io.moodarr.tmdb-content-policy"] !== "none"');
 includes("scripts/smoke-container.ts", 'healthBody.policies?.aiProvider !== "none" || healthBody.policies.tmdbContent !== "none"');
 includes("scripts/smoke-container.ts", 'runtimeIdentity.arch !== "x64" || runtimeIdentity.uid !== 999 || runtimeIdentity.gid !== 999');
-includes("scripts/smoke-container.ts", '"/app/LICENSE", "/app/THIRD_PARTY_NOTICES.md"');
+includes("scripts/smoke-container.ts", '"/app/LICENSE", "/app/THIRD_PARTY_NOTICES.md", "/usr/share/doc/node/LICENSE"');
+includes("scripts/smoke-container.ts", 'runtimeIdentity.node !== "24.24.0"');
+includes("scripts/smoke-container.ts", 'runtimeIdentity.openssl?.split("+")[0] !== "3.5.10"');
 includes("scripts/smoke-container.ts", 'from "./release-bundle-policy"');
 includes("scripts/smoke-container.ts", "releaseBundleScanScript()");
 includes("scripts/validate-beta-install.ts", 'moodarr-beta-clean-install-v1');
