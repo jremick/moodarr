@@ -38,12 +38,12 @@ const BUILD_X_SHA256 = "f1332ddb9010bd0b72628266c3a906d9a6979848033df4c8d9bd2cd1
 const BUILD_KIT_IMAGE = "moby/buildkit:v0.30.0@sha256:0168606be2315b7c807a03b3d8aa79beefdb31c98740cebdffdfeebf31190c9f";
 const SBOM_GENERATOR = "generator=docker/buildkit-syft-scanner:stable-1@sha256:79e7b013cbec16bbb436f312819a49a4a57752b2270c1a9332ae1a10fcc82a68";
 const CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
-const SETUP_NODE_ACTION = "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020";
-const LOGIN_ACTION = "docker/login-action@dbcb813823bdd20940b903addbd779551569679f";
+const SETUP_NODE_ACTION = "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce";
+const LOGIN_ACTION = "docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550";
 const BUILD_PUSH_ACTION = "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc";
 const ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6";
 const SETUP_TRIVY_ACTION = "aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567";
-const UPLOAD_ARTIFACT_ACTION = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a";
+const UPLOAD_ARTIFACT_ACTION = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
 
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 const includes = (path: string, value: string) => {
