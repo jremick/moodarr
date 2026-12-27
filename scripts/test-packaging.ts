@@ -2407,7 +2407,7 @@ includes("Dockerfile", "ARG MOODARR_BUILD_TMDB_CONTENT_POLICY=none");
 includes("Dockerfile", "node:24-bookworm-slim@sha256:");
 includes("Dockerfile", "COPY --from=runtime-download /usr/local/bin/node /usr/bin/node");
 includes("Dockerfile", "COPY --from=runtime-download /usr/local/LICENSE /usr/share/doc/node/LICENSE");
-if (!/^RUN echo '[0-9a-f]{64}  \/usr\/local\/bin\/node' \| sha256sum -c - /m.test(read("Dockerfile"))) {
+if (!/^RUN echo '[0-9a-f]{64} {2}\/usr\/local\/bin\/node' \| sha256sum -c - /m.test(read("Dockerfile"))) {
   failures.push("Verify the upstream Node executable checksum before copying it into the runtime");
 }
 const runtimeIndexHash = createHash("sha256").update(readFileSync(join(root, "docker/runtime-APKINDEX.tar.gz"))).digest("hex");
@@ -2416,7 +2416,7 @@ const runtimeApks = read("docker/runtime-packages.lock").trim().split("\n").map(
 const runtimeChecksums = read("docker/runtime-packages.sha256").trim().split("\n");
 if (
   runtimeApks.length !== runtimeChecksums.length || new Set(runtimeApks).size !== runtimeApks.length ||
-  runtimeChecksums.some((line, index) => /^[a-f0-9]{64}  (\S+\.apk)$/.exec(line)?.[1] !== runtimeApks[index])
+  runtimeChecksums.some((line, index) => /^[a-f0-9]{64} {2}(\S+\.apk)$/.exec(line)?.[1] !== runtimeApks[index])
 ) {
   failures.push("The runtime package versions and APK checksums must identify the same unique files in order");
 }
