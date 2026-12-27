@@ -97,4 +97,4 @@ export function json(body: unknown, status = 200) {
 }
 
 // Pin the reviewed, content-addressed app served by the Worker.
-export const reviewedApp = { sha256: "1ea9a0877165593b9a00f2a9354b9036922f8b3ad4b49b88e9871fdf5539c6bf", bytes: 531319 } as const;
+export const reviewedApp = { sha256: "4aa9acf12f001accdbb83131e8ab5c72d7b04775fef50aafdbe65fdb2b0fd52f", bytes: 528001 } as const;

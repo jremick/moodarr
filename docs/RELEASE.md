@@ -2,6 +2,10 @@
 
 Moodarr's early-public-beta release process uses protected Git tags, immutable GitHub prereleases, and workflow-append-only GHCR version tags published from exact verified commits and bound to recorded immutable image digests.
 
+## Beta.11 dependency update
+
+Follow the [release gates for `v0.1.0-beta.11`](BETA11_RELEASE.md) for the signed image, direct beta.10 upgrade, restart, cold-backup rollback and fresh catalog validation.
+
 ## Beta.10 security release
 
 The [release gates for `v0.1.0-beta.10`](BETA10_RELEASE.md) cover the runtime update, provider output filtering, MCP request approval and upgrades from the published beta.9 image. Use the [signed release procedure](LOCAL_CI.md#release-trust) to validate, sign and promote the exact image. [GitHub Releases](https://github.com/jremick/moodarr/releases) records the published source, digest and assets.
@@ -499,7 +503,7 @@ umask 077
 candidate_commit="<full-40-character-main-sha>"
 candidate_digest="sha256:<validated-candidate-digest>"
 candidate="ghcr.io/jremick/moodarr@$candidate_digest"
-archive_helper="node:24-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205"
+archive_helper="node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202"
 run_nonce="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(8).toString("hex"))')"
 run_id="${candidate_commit:0:12}-$run_nonce"
 benchmark_container="moodarr-beta-$run_id"

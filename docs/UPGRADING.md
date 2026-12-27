@@ -1,5 +1,9 @@
 # Upgrading
 
+## Beta.11 dependency update
+
+Record the digest of the currently installed image and make a cold backup of the full data and configuration mount before upgrading. Beta.11 keeps schema 34. Follow the [beta.11 checks](BETA11_RELEASE.md) to verify direct upgrades from beta.10. Use a separate volume restored from the matching backup for rollback.
+
 ## Beta.10 security upgrade
 
 Keep the current image digest and a cold backup of the complete data and configuration mount. Beta.10 uses schema 34. The [release checks](BETA10_RELEASE.md) verify a populated beta.9 instance through upgrade, restart and rollback into a separate volume restored from the backup.

@@ -9,7 +9,7 @@ import { fixturePosterSvg } from "../src/server/fixtures/media";
 export const alphaIndexImage = "ghcr.io/jremick/moodarr@sha256:b7b5c254448a5ca28cac15c7970ee401a814357ac7b8707b0eda4d97b38936d6";
 export const alphaPlatformDigest = "sha256:7be437d1a9b83c648b5b4aac7f67232d1919b925e1e149440530e01bcbf59c36";
 export const alphaRevision = "4ac3b7672cfa4402ef0105243fc67b341c789e59";
-const archiveHelperImage = "node:24-bookworm-slim@sha256:0778d035a13f3f3833b7f2cb750e0df6cbce45583e84fd822f499f0c902a6c74";
+const archiveHelperImage = "node:24-bookworm-slim@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0";
 const ownerLabel = "dev.moodarr.beta-upgrade-owner";
 const commandTimeoutMs = 120_000;
 const maxCommandBuffer = 64 * 1024 * 1024;

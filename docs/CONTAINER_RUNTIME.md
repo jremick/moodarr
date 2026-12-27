@@ -16,26 +16,36 @@ signatures; a newly generated unsigned index would break the trust chain. The fi
 image retains the installed package database so scanners can identify its contents.
 Download and package-install tools are not copied into the runtime.
 
-Wolfi supplies the native-library security fixes. Its Node build uses shared
-OpenSSL and zlib, so updating those installed libraries also updates the libraries
-Node loads. This avoids leaving a vulnerable statically bundled OpenSSL copy
-behind an otherwise patched operating-system package.
+## Node and operating-system updates
 
-The initial package set addresses CVE-2026-5435 and CVE-2026-19499 with
-`glibc-2.44 2.44-r7`, CVE-2026-85091 with `zlib 1.3.2.1_rc20260601-r0`, and
-CVE-2026-84782, CVE-2026-72897 and CVE-2026-84784 with OpenSSL `3.6.5-r0` and
-its required `4.0.3-r0` libraries. The zlib package is a vendor-maintained
-development snapshot with the upstream fix. See the [Wolfi security feed](https://packages.wolfi.dev/os/security.json)
-and [OpenSSL advisory](https://mirror.openssl-library.org/news/secadv/20260929.txt).
+The public Wolfi x86_64 index used here supplies glibc 2.44-r39 but lacks
+the Node 24.24.0 security release listed in the
+[Wolfi security feed](https://packages.wolfi.dev/os/security.json).
+A clean stage of the pinned official Node image supplies the upstream Linux
+x64 executable and its license. The build verifies the executable's SHA-256
+against the value derived from the
+[Node 24.24.0 release](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt).
+Only Wolfi packages supply operating-system libraries. The runtime retains
+Node's license at `/usr/share/doc/node/LICENSE`.
+
+Node bundles OpenSSL 3.5.10 and zlib. These libraries are updated with Node.
+The APK database covers the operating system, so also compare the executable
+and its bundled libraries with upstream advisories. The container smoke test
+checks the running Node and OpenSSL versions.
 
 ## Refreshing the runtime
 
-1. Verify the current vendor package-index signature and the required fixes.
-   Keep the supported Node major and resolve the complete runtime dependency set.
-2. Fetch the packages from the official Wolfi repository. Preserve its verified
-   signed index, then update the complete version and checksum locks and the
-   index hash in the Dockerfile. Update the pinned package-install image when
-   necessary. Do not mix distributions or disable signature checks.
+1. Select a supported Node 24 release and verify the signed checksums for its
+   Linux x64 archive. Hash the extracted `bin/node` executable. Pin the official
+   Node image index for both build stages and the backup examples. Pin its
+   Linux amd64 child manifest in the install and upgrade validators. Update
+   the executable checksum and versions in the Dockerfile and tests.
+2. Verify the current Wolfi package-index signature and resolve the complete
+   set of libraries required by the executable. Fetch the packages from the
+   official Wolfi repository. Preserve its verified signed index, then update
+   the version and checksum locks and the index hash in the Dockerfile.
+   Refresh the package-install image as needed. Keep all OS packages from
+   one distribution and leave signature verification enabled.
 3. Build the final image. Read back Node's loaded library versions, installed
    package inventory, user, entrypoint and health check. Verify SQLite search,
    crypto, compression, international text, DNS and HTTPS certificate validation.

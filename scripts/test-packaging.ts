@@ -464,7 +464,7 @@ const auditCiWorkflow = () => {
     expectEqual(nativeStrategy["fail-fast"], false, `${nativeContext}.strategy.fail-fast`);
     expectStringSet(
       mappingField(nativeStrategy, "matrix", `${nativeContext}.strategy`).validation,
-      ["clean-install", "alpha21-upgrade-rollback", "beta1-upgrade-rollback", "beta2-upgrade-rollback", "beta3-upgrade-rollback", "beta4-upgrade-rollback", "beta5-upgrade-rollback", "beta6-upgrade-rollback", "beta7-upgrade-rollback", "beta8-upgrade-rollback", "beta9-upgrade-rollback"],
+      ["clean-install", "alpha21-upgrade-rollback", "beta1-upgrade-rollback", "beta2-upgrade-rollback", "beta3-upgrade-rollback", "beta4-upgrade-rollback", "beta5-upgrade-rollback", "beta6-upgrade-rollback", "beta7-upgrade-rollback", "beta8-upgrade-rollback", "beta9-upgrade-rollback", "beta10-upgrade-rollback"],
       `${nativeContext} must use the closed native validation matrix`
     );
     const nativeEnvironment = mappingField(native, "env", nativeContext);
@@ -522,6 +522,7 @@ const auditCiWorkflow = () => {
       "beta7-upgrade-rollback)",
       "beta8-upgrade-rollback)",
       "beta9-upgrade-rollback)",
+      "beta10-upgrade-rollback)",
       "expected_check_count=7",
       "beta1UpgradeCheckCodes",
       "beta2UpgradeCheckCodes",
@@ -532,6 +533,7 @@ const auditCiWorkflow = () => {
       "beta7UpgradeCheckCodes",
       "beta8UpgradeCheckCodes",
       "beta9UpgradeCheckCodes",
+      "beta10UpgradeCheckCodes",
       "npm run --silent validate:beta1-upgrade",
       "npm run --silent validate:beta2-upgrade",
       "npm run --silent validate:beta3-upgrade",
@@ -541,6 +543,7 @@ const auditCiWorkflow = () => {
       "npm run --silent validate:beta7-upgrade",
       "npm run --silent validate:beta8-upgrade",
       "npm run --silent validate:beta9-upgrade",
+      "npm run --silent validate:beta10-upgrade",
       '.schema == "moodarr-beta2-upgrade-v1"',
       '.baseline.version == "0.1.0-beta.2"',
       '.baseline.revision == "4522fa3feb2af393dcf15893b94b961f212752d6"',
@@ -583,7 +586,7 @@ const auditCiWorkflow = () => {
       "stubCalls: 35",
       '.incomplete == ["local_rehearsal"]'
     ], `${nativeContext} fail-closed validator contract`);
-    expectEqual((nativeValidationRun.match(/--allow-local-image/g) ?? []).length, 11, `${nativeContext} must acknowledge each local image exactly once`);
+    expectEqual((nativeValidationRun.match(/--allow-local-image/g) ?? []).length, 12, `${nativeContext} must acknowledge each local image exactly once`);
     expect(!nativeValidationRun.includes("--allow-dirty"), `${nativeContext} must require a clean committed source rehearsal`);
     expect(!nativeValidationRun.includes("--allow-emulation"), `${nativeContext} must require native linux-amd64 execution`);
     expect(!nativeValidationRun.includes("|| true"), `${nativeContext} must never erase validator exit status with an unqualified fallback`);
@@ -1887,6 +1890,34 @@ const auditCandidateValidationWorkflow = () => {
     expectEqual(beta9Environment.EXPECTED_REVISION, "${{ inputs.expected_revision }}", `${upgradeContext} beta.9 candidate source`);
     expectEqual(beta9Environment.REPORT_PATH, "${{ runner.temp }}/moodarr-beta9-upgrade-rollback.json", `${upgradeContext} beta.9 evidence output`);
     expectStepBefore(upgrade, "Validate direct beta.9 upgrade and cold rollback", "Upload upgrade and rollback evidence", upgradeContext);
+
+    const beta10Upgrade = namedStep(upgrade, "Validate direct beta.10 upgrade and cold rollback", upgradeContext);
+    const beta10Run = expectRunContains(beta10Upgrade, [
+      "set -euo pipefail",
+      "npm run --silent validate:beta10-upgrade",
+      '--candidate-image "$CANDIDATE_IMAGE"',
+      '--expected-version "$(node -p \'require("./package.json").version\')"',
+      '--expected-revision "$EXPECTED_REVISION"',
+      '> "$REPORT_PATH"',
+      "beta10UpgradeCheckCodes",
+      "requiredInstallModeCheckCodes",
+      '.schema == "moodarr-beta10-upgrade-v1"',
+      '.passed == true and .releaseEligible == true',
+      '.candidate.image == $image',
+      '.baseline.version == "0.1.0-beta.10"',
+      '.baseline.revision == "26b036c8e9bd4df1e67383ef0c4aefa01c1d3d3c"',
+      '.baseline.image == "ghcr.io/jremick/moodarr@sha256:52f9ae441c070d9141970240608b2af412a8d84d04fc9d9ff5b9d909cf47a815"',
+      '(.checks | length) == 7 and (.checks | sort) == $expectedChecks',
+      '(.lifecycle.checkCodes | length) == 25',
+      '(.lifecycle.checkCodes | sort) == $expectedLifecycleChecks',
+      '.incomplete == []'
+    ], `${upgradeContext} direct beta.10 validation`);
+    expect(!/--allow-(?:local-image|dirty|emulation)|\|\| true/.test(beta10Run), `${upgradeContext} beta.10 validation must remain release eligible and fail closed`);
+    const beta10Environment = mappingField(beta10Upgrade, "env", `${upgradeContext} beta.10 validation`);
+    expectEqual(beta10Environment.CANDIDATE_IMAGE, "${{ steps.candidate.outputs.image }}", `${upgradeContext} beta.10 candidate digest`);
+    expectEqual(beta10Environment.EXPECTED_REVISION, "${{ inputs.expected_revision }}", `${upgradeContext} beta.10 candidate source`);
+    expectEqual(beta10Environment.REPORT_PATH, "${{ runner.temp }}/moodarr-beta10-upgrade-rollback.json", `${upgradeContext} beta.10 evidence output`);
+    expectStepBefore(upgrade, "Validate direct beta.10 upgrade and cold rollback", "Upload upgrade and rollback evidence", upgradeContext);
     const upgradeUpload = namedStep(upgrade, "Upload upgrade and rollback evidence", upgradeContext);
     expectEqual(upgradeUpload.if, "always()", `${upgradeContext} evidence upload condition`);
     expectStringSet(stringField(mappingField(upgradeUpload, "with", upgradeContext), "path", upgradeContext).trim().split("\n"), [
@@ -1899,7 +1930,8 @@ const auditCandidateValidationWorkflow = () => {
       "${{ runner.temp }}/moodarr-beta6-upgrade-rollback.json",
       "${{ runner.temp }}/moodarr-beta7-upgrade-rollback.json",
       "${{ runner.temp }}/moodarr-beta8-upgrade-rollback.json",
-      "${{ runner.temp }}/moodarr-beta9-upgrade-rollback.json"
+      "${{ runner.temp }}/moodarr-beta9-upgrade-rollback.json",
+      "${{ runner.temp }}/moodarr-beta10-upgrade-rollback.json"
     ], `${upgradeContext} exact upgrade evidence allowlist`);
 
     for (const jobId of ["clean-install", "upgrade-rollback"]) {
@@ -2373,6 +2405,21 @@ includes("Dockerfile", 'io.moodarr.ai-provider-policy="${MOODARR_BUILD_AI_PROVID
 includes("Dockerfile", 'io.moodarr.tmdb-content-policy="${MOODARR_BUILD_TMDB_CONTENT_POLICY}"');
 includes("Dockerfile", "ARG MOODARR_BUILD_TMDB_CONTENT_POLICY=none");
 includes("Dockerfile", "node:24-bookworm-slim@sha256:");
+includes("Dockerfile", "COPY --from=runtime-download /usr/local/bin/node /usr/bin/node");
+includes("Dockerfile", "COPY --from=runtime-download /usr/local/LICENSE /usr/share/doc/node/LICENSE");
+if (!/^RUN echo '[0-9a-f]{64} {2}\/usr\/local\/bin\/node' \| sha256sum -c - /m.test(read("Dockerfile"))) {
+  failures.push("Verify the upstream Node executable checksum before copying it into the runtime");
+}
+const runtimeIndexHash = createHash("sha256").update(readFileSync(join(root, "docker/runtime-APKINDEX.tar.gz"))).digest("hex");
+includes("Dockerfile", `${runtimeIndexHash}  /apks/x86_64/APKINDEX.tar.gz`);
+const runtimeApks = read("docker/runtime-packages.lock").trim().split("\n").map(line => line.replace("=", "-") + ".apk");
+const runtimeChecksums = read("docker/runtime-packages.sha256").trim().split("\n");
+if (
+  runtimeApks.length !== runtimeChecksums.length || new Set(runtimeApks).size !== runtimeApks.length ||
+  runtimeChecksums.some((line, index) => /^[a-f0-9]{64} {2}(\S+\.apk)$/.exec(line)?.[1] !== runtimeApks[index])
+) {
+  failures.push("The runtime package versions and APK checksums must identify the same unique files in order");
+}
 for (const match of read("Dockerfile").matchAll(/^FROM\s+(\S+)/gm)) {
   if (match[1] !== "scratch" && !/@sha256:[0-9a-f]{64}$/.test(match[1]!)) {
     failures.push("Dockerfile external base images must use an immutable SHA-256 digest");
@@ -2392,7 +2439,9 @@ includes("scripts/smoke-container.ts", 'imageLabels["org.opencontainers.image.re
 includes("scripts/smoke-container.ts", 'imageLabels["io.moodarr.tmdb-content-policy"] !== "none"');
 includes("scripts/smoke-container.ts", 'healthBody.policies?.aiProvider !== "none" || healthBody.policies.tmdbContent !== "none"');
 includes("scripts/smoke-container.ts", 'runtimeIdentity.arch !== "x64" || runtimeIdentity.uid !== 999 || runtimeIdentity.gid !== 999');
-includes("scripts/smoke-container.ts", '"/app/LICENSE", "/app/THIRD_PARTY_NOTICES.md"');
+includes("scripts/smoke-container.ts", '"/app/LICENSE", "/app/THIRD_PARTY_NOTICES.md", "/usr/share/doc/node/LICENSE"');
+includes("scripts/smoke-container.ts", 'runtimeIdentity.node !== "24.24.0"');
+includes("scripts/smoke-container.ts", 'runtimeIdentity.openssl?.split("+")[0] !== "3.5.10"');
 includes("scripts/smoke-container.ts", 'from "./release-bundle-policy"');
 includes("scripts/smoke-container.ts", "releaseBundleScanScript()");
 includes("scripts/validate-beta-install.ts", 'moodarr-beta-clean-install-v1');
@@ -2434,7 +2483,7 @@ for (const marker of [
   "OpenAiTasteScout"
 ]) includes("scripts/release-bundle-policy.ts", `"${marker}"`);
 includes("scripts/fixtures/beta-install-integrations.mjs", "MOODARR_BETA_STUB_COUNTS");
-includes("docker-compose.example.yml", "MOODARR_IMAGE:-ghcr.io/jremick/moodarr:v0.1.0-beta.10");
+includes("docker-compose.example.yml", "MOODARR_IMAGE:-ghcr.io/jremick/moodarr:v0.1.0-beta.11");
 includes("docker-compose.example.yml", "moodarr-data:/data");
 includes("docker-compose.example.yml", "MOODARR_DATA_VOLUME:-moodarr-data");
 includes("docker-compose.example.yml", 'MOODARR_ADMIN_AUTO_SESSION: "false"');
@@ -2568,6 +2617,7 @@ includes(".github/workflows/validate-beta-candidate.yml", "validate:beta6-upgrad
 includes(".github/workflows/validate-beta-candidate.yml", "validate:beta7-upgrade");
 includes(".github/workflows/validate-beta-candidate.yml", "validate:beta8-upgrade");
 includes(".github/workflows/validate-beta-candidate.yml", "validate:beta9-upgrade");
+includes(".github/workflows/validate-beta-candidate.yml", "validate:beta10-upgrade");
 includes(".github/workflows/validate-beta-candidate.yml", 'contains("\\r") or contains("\\n")');
 includes("scripts/benchmark-beta-responsiveness.ts", '"tmdb_content_policy_none"');
 includes("scripts/benchmark-beta-responsiveness.ts", '"io.moodarr.tmdb-content-policy"');

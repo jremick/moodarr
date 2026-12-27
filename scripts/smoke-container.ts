@@ -102,13 +102,16 @@ try {
         "/nodejs/bin/node",
         "moodarr",
         "-e",
-        "console.log(JSON.stringify({ arch: process.arch, uid: process.getuid?.(), gid: process.getgid?.() }))"
+        "console.log(JSON.stringify({ arch: process.arch, uid: process.getuid?.(), gid: process.getgid?.(), node: process.versions.node, openssl: process.versions.openssl }))"
       ],
       { env: composeEnv, encoding: "utf8" }
     ).trim()
-  ) as { arch?: string; uid?: number; gid?: number };
+  ) as { arch?: string; uid?: number; gid?: number; node?: string; openssl?: string };
   if (runtimeIdentity.arch !== "x64" || runtimeIdentity.uid !== 999 || runtimeIdentity.gid !== 999) {
     throw new Error(`Container runtime identity mismatch: ${JSON.stringify(runtimeIdentity)}.`);
+  }
+  if (runtimeIdentity.node !== "24.24.0" || runtimeIdentity.openssl?.split("+")[0] !== "3.5.10") {
+    throw new Error(`Container Node or OpenSSL version mismatch: ${JSON.stringify(runtimeIdentity)}.`);
   }
   execFileSync("docker", [...composeArgs, "up", "--detach", "--no-build"], { env: composeEnv, stdio: "inherit" });
   composeStarted = true;
@@ -153,7 +156,7 @@ try {
     "moodarr",
     "/nodejs/bin/node",
     "-e",
-    'const { accessSync, constants } = require("node:fs"); for (const path of ["/app/LICENSE", "/app/THIRD_PARTY_NOTICES.md"]) accessSync(path, constants.R_OK);'
+    'const { accessSync, constants } = require("node:fs"); for (const path of ["/app/LICENSE", "/app/THIRD_PARTY_NOTICES.md", "/usr/share/doc/node/LICENSE"]) accessSync(path, constants.R_OK);'
   ], {
     env: composeEnv,
     stdio: "inherit"

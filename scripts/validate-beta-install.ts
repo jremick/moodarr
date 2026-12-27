@@ -28,8 +28,8 @@ const localImagePattern = /^[a-z0-9][a-z0-9._/-]{0,180}(?::[A-Za-z0-9][A-Za-z0-9
 const revisionPattern = /^[0-9a-f]{40}$/;
 const supportedBetaVersion = /^0\.1\.0-beta\.[1-9]\d*$/;
 const ownerLabel = "io.moodarr.beta-install.owner";
-const helperImage = "node:24-bookworm-slim@sha256:0778d035a13f3f3833b7f2cb750e0df6cbce45583e84fd822f499f0c902a6c74";
-const helperCanonicalDigest = "node@sha256:0778d035a13f3f3833b7f2cb750e0df6cbce45583e84fd822f499f0c902a6c74";
+const helperImage = "node:24-bookworm-slim@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0";
+const helperCanonicalDigest = "node@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0";
 const expectedMemory = 2 * 1024 * 1024 * 1024;
 const expectedCpus = 2_000_000_000;
 const expectedPids = 128;
@@ -808,6 +808,12 @@ export const beta9UpgradeIdentity = {
   revision: "9d2ca6c40808b0b2c642d035e6020e20691233fd"
 } as const;
 export const beta9UpgradeCheckCodes = ["beta9_identity", "beta9_populated_state", "cold_backup", "migration_preserves_state", "candidate_restart", "rollback_exact_state", "rollback_runtime"] as const;
+export const beta10UpgradeIdentity = {
+  image: "ghcr.io/jremick/moodarr@sha256:52f9ae441c070d9141970240608b2af412a8d84d04fc9d9ff5b9d909cf47a815",
+  version: "0.1.0-beta.10",
+  revision: "26b036c8e9bd4df1e67383ef0c4aefa01c1d3d3c"
+} as const;
+export const beta10UpgradeCheckCodes = ["beta10_identity", "beta10_populated_state", "cold_backup", "migration_preserves_state", "candidate_restart", "rollback_exact_state", "rollback_runtime"] as const;
 interface Beta1Continuity {
   schema: number;
   configHash: string;
@@ -863,7 +869,7 @@ export function beta2CandidateSettingsSnapshot(value: unknown) {
 }
 
 interface BetaUpgradeProfile {
-  name: "beta1" | "beta2" | "beta3" | "beta4" | "beta5" | "beta6" | "beta7" | "beta8" | "beta9";
+  name: "beta1" | "beta2" | "beta3" | "beta4" | "beta5" | "beta6" | "beta7" | "beta8" | "beta9" | "beta10";
   identity: { image: string; version: string; revision: string };
   baselineSchema: 31 | 34;
   checkCodes: readonly string[];
@@ -950,6 +956,15 @@ export async function runBeta9UpgradeValidation(options: InstallOptions) {
   });
 }
 
+export async function runBeta10UpgradeValidation(options: InstallOptions) {
+  return runPublishedBetaUpgradeValidation(options, {
+    name: "beta10", identity: beta10UpgradeIdentity, baselineSchema: 34,
+    checkCodes: beta10UpgradeCheckCodes, expectedReconciledExternalId: true,
+    // Beta.10 retains beta.2's settings, schema and reconciled request-ID contracts.
+    candidateSettingsSnapshot: beta2CandidateSettingsSnapshot
+  });
+}
+
 async function runPublishedBetaUpgradeValidation(options: InstallOptions, profile: BetaUpgradeProfile) {
   const repoRoot = realpathSync(process.cwd());
   const baselineOptions: InstallOptions = { ...options, candidateImage: profile.identity.image, expectedVersion: profile.identity.version, expectedRevision: profile.identity.revision, official: true };
@@ -966,24 +981,9 @@ async function runPublishedBetaUpgradeValidation(options: InstallOptions, profil
   let native = false;
   let stage = "preflight";
   try {
-    if (profile.name === "beta9" && [beta1UpgradeIdentity, beta2UpgradeIdentity, beta3UpgradeIdentity, beta4UpgradeIdentity, beta5UpgradeIdentity, beta6UpgradeIdentity, beta7UpgradeIdentity, beta8UpgradeIdentity]
-      .some((baseline) => baseline.version === options.expectedVersion)) {
-      throw new InstallValidationError("upgrade_target_must_follow_beta9");
-    }
-    if (profile.name === "beta8" && [beta1UpgradeIdentity, beta2UpgradeIdentity, beta3UpgradeIdentity, beta4UpgradeIdentity, beta5UpgradeIdentity, beta6UpgradeIdentity, beta7UpgradeIdentity]
-      .some((baseline) => baseline.version === options.expectedVersion)) {
-      throw new InstallValidationError("upgrade_target_must_follow_beta8");
-    }
-    if (profile.name === "beta7" && [beta1UpgradeIdentity, beta2UpgradeIdentity, beta3UpgradeIdentity, beta4UpgradeIdentity, beta5UpgradeIdentity, beta6UpgradeIdentity]
-      .some((baseline) => baseline.version === options.expectedVersion)) {
-      throw new InstallValidationError("upgrade_target_must_follow_beta7");
-    }
-    if (options.expectedVersion === profile.identity.version
-      || (profile.name !== "beta1" && options.expectedVersion === beta1UpgradeIdentity.version)
-      || ((profile.name === "beta3" || profile.name === "beta4" || profile.name === "beta5" || profile.name === "beta6") && options.expectedVersion === beta2UpgradeIdentity.version)
-      || ((profile.name === "beta4" || profile.name === "beta5" || profile.name === "beta6") && options.expectedVersion === beta3UpgradeIdentity.version)
-      || ((profile.name === "beta5" || profile.name === "beta6") && options.expectedVersion === beta4UpgradeIdentity.version)
-      || (profile.name === "beta6" && options.expectedVersion === beta5UpgradeIdentity.version)) {
+    // Compare the numeric suffix so beta.10 follows beta.9.
+    if (!supportedBetaVersion.test(options.expectedVersion)
+      || Number(options.expectedVersion.split(".").at(-1)) <= Number(profile.identity.version.split(".").at(-1))) {
       throw new InstallValidationError(`upgrade_target_must_follow_${profile.name}`);
     }
     const source = inspectSource(repoRoot, options);
