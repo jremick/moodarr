@@ -2,7 +2,7 @@
 
 This is the curated entry point for Moodarr's supported web/server documentation. Start with the deployment and operations guides below; planning and research files elsewhere in this directory are contributor references, not additional beta support promises.
 
-As of 27 December 2026, [v0.1.0-beta.9](https://github.com/jremick/moodarr/releases/tag/v0.1.0-beta.9) is the latest published prerelease. The [beta.10 release gates](BETA10_RELEASE.md) describe the next candidate. Check [GitHub Releases](https://github.com/jremick/moodarr/releases) for availability and validation results before installing. [Issue #32](https://github.com/jremick/moodarr/issues/32) tracks follow-ups and historical evidence. Some supported browsers, integrations and deployments still need validation.
+As of 27 December 2026, [v0.1.0-beta.9](https://github.com/jremick/moodarr/releases/tag/v0.1.0-beta.9) is the latest published prerelease. The beta.10 image is available on GHCR. The [beta.11 release gates](BETA11_RELEASE.md) include upgrades from that image. Check [GitHub Releases](https://github.com/jremick/moodarr/releases) for availability and validation results before installing. [Issue #32](https://github.com/jremick/moodarr/issues/32) tracks follow-ups and historical evidence. Some supported browsers, integrations and deployments still need validation.
 
 Historical beta.1: `v0.1.0-beta.1` was published from source commit `08447e87df2e1705aa9a79193a52a65fb00724c3`. Compatibility describes current support policy; it is not a claim that every beta.1 Unraid, integration, browser, responsiveness, catalog, or manual-evidence matrix was completed.
 

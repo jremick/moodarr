@@ -24,8 +24,12 @@ import {
   beta8UpgradeIdentity,
   beta9UpgradeCheckCodes,
   beta9UpgradeIdentity,
+  beta10UpgradeCheckCodes,
+  beta10UpgradeIdentity,
   buildSafeReport,
-  requiredInstallModeCheckCodes
+  parseInstallArgs,
+  requiredInstallModeCheckCodes,
+  runBeta10UpgradeValidation
 } from "../scripts/validate-beta-install";
 import { alphaIndexImage, alphaPlatformDigest, alphaRevision, requiredUpgradeCheckCodes } from "../scripts/validate-beta-upgrade";
 
@@ -93,7 +97,8 @@ const exportedChecks: Record<string, readonly string[]> = {
   beta6UpgradeCheckCodes,
   beta7UpgradeCheckCodes,
   beta8UpgradeCheckCodes,
-  beta9UpgradeCheckCodes
+  beta9UpgradeCheckCodes,
+  beta10UpgradeCheckCodes
 };
 for (const [name, codes] of Object.entries(exportedChecks)) writeFileSync(join(workflowCwd, "expected", `${name}.json`), sortedJson(codes));
 const runnerTemp = join(scratch, "runner");
@@ -114,7 +119,8 @@ const officialSteps: Record<string, string> = {
   "beta6-upgrade-rollback": workflowRun(".github/workflows/validate-beta-candidate.yml", "upgrade-rollback", "Validate direct beta.6 upgrade and cold rollback"),
   "beta7-upgrade-rollback": workflowRun(".github/workflows/validate-beta-candidate.yml", "upgrade-rollback", "Validate direct beta.7 upgrade and cold rollback"),
   "beta8-upgrade-rollback": workflowRun(".github/workflows/validate-beta-candidate.yml", "upgrade-rollback", "Validate direct beta.8 upgrade and cold rollback"),
-  "beta9-upgrade-rollback": workflowRun(".github/workflows/validate-beta-candidate.yml", "upgrade-rollback", "Validate direct beta.9 upgrade and cold rollback")
+  "beta9-upgrade-rollback": workflowRun(".github/workflows/validate-beta-candidate.yml", "upgrade-rollback", "Validate direct beta.9 upgrade and cold rollback"),
+  "beta10-upgrade-rollback": workflowRun(".github/workflows/validate-beta-candidate.yml", "upgrade-rollback", "Validate direct beta.10 upgrade and cold rollback")
 };
 
 let reportSequence = 0;
@@ -189,7 +195,7 @@ const nativePlatform = () => ({
   imageArch: "amd64",
   native: true
 });
-const profileSourceHashes = () => ({ harness: hex("1"), bundlePolicy: hex("2"), stub: hex("3"), compose: hex("4") });
+const profileSourceHashes = () => ({ harness: hex("1"), bundle_policy: hex("2"), stub: hex("3"), compose: hex("4") });
 
 // The clean-install shape comes from the validator's own public report builder.
 const cleanInstallReport = (official: boolean): Json => buildSafeReport({
@@ -245,8 +251,31 @@ const profiles = [
   { beta: 6, identity: beta6UpgradeIdentity, checks: beta6UpgradeCheckCodes },
   { beta: 7, identity: beta7UpgradeIdentity, checks: beta7UpgradeCheckCodes },
   { beta: 8, identity: beta8UpgradeIdentity, checks: beta8UpgradeCheckCodes },
-  { beta: 9, identity: beta9UpgradeIdentity, checks: beta9UpgradeCheckCodes }
+  { beta: 9, identity: beta9UpgradeIdentity, checks: beta9UpgradeCheckCodes },
+  { beta: 10, identity: beta10UpgradeIdentity, checks: beta10UpgradeCheckCodes }
 ] as const;
+
+it("lists both beta.10 upgrade and cold rollback jobs", () => {
+  const result = spawnSync("bash", ["scripts/local-ci.sh", "list"], { cwd: root, encoding: "utf8", timeout: 20_000 });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("native-beta10-upgrade-rollback");
+  expect(result.stdout).toContain("official-beta10-upgrade-rollback");
+});
+
+it.each(profiles)("rejects beta.$beta as a forward target from beta.10 during preflight", async ({ identity }) => {
+  const report = await runBeta10UpgradeValidation(parseInstallArgs([
+    "--candidate-image", officialImage, "--expected-revision", revision, "--expected-version", identity.version
+  ]));
+  expect(report).toMatchObject({
+    schema: "moodarr-beta10-upgrade-v1", passed: false, releaseEligible: false,
+    baseline: {
+      image: "ghcr.io/jremick/moodarr@sha256:52f9ae441c070d9141970240608b2af412a8d84d04fc9d9ff5b9d909cf47a815",
+      version: "0.1.0-beta.10", revision: "26b036c8e9bd4df1e67383ef0c4aefa01c1d3d3c"
+    },
+    lifecycle: { failures: ["preflight_upgrade_target_must_follow_beta10"] }
+  });
+  expect(report.platform).toBeUndefined();
+});
 
 const exitCodeCases = (valid: Json, releaseExit: number): Case[] => [
   { name: "complete report with the contract exit code", report: valid, exit: releaseExit, accept: true },
@@ -254,6 +283,14 @@ const exitCodeCases = (valid: Json, releaseExit: number): Case[] => [
   { name: "exit 2 with an otherwise complete report", report: valid, exit: 2, accept: false },
   { name: "empty report", report: "", exit: releaseExit, accept: false },
   { name: "malformed report", report: "{", exit: releaseExit, accept: false }
+];
+
+const invalidSourceHashes = (report: Json, exit: number): Case[] => [
+  { name: "unlabelled source hashes", report: mutate(report, (r) => { r.sourceHashes = Object.values(r.sourceHashes); }), exit, accept: false },
+  { name: "wrong source file names", report: mutate(report, (r) => {
+    r.sourceHashes.unrelated = r.sourceHashes.bundle_policy;
+    delete r.sourceHashes.bundle_policy;
+  }), exit, accept: false }
 ];
 
 const rehearsalCases: Array<{ validation: string; checks: readonly string[]; cases: Case[] }> = [
@@ -322,6 +359,7 @@ const rehearsalCases: Array<{ validation: string; checks: readonly string[]; cas
         ...exitCodeCases(valid, 1),
         ...baselineCases,
         ...imageCases,
+        ...(beta === 10 ? invalidSourceHashes(valid, 1) : []),
         { name: "release-eligible local image", report: mutate(valid, (r) => { r.releaseEligible = true; }), exit: 1, accept: false },
         { name: "rehearsal marker missing", report: mutate(valid, (r) => { r.incomplete = []; }), exit: 1, accept: false },
         { name: "candidate revision mismatch", report: mutate(valid, (r) => { r.candidate.revision = "b".repeat(40); }), exit: 1, accept: false },
@@ -384,6 +422,7 @@ const officialCases: Array<{ validation: string; checks: readonly string[]; work
       workflowParity: beta >= 4,
       cases: [
         ...officialCommonCases(valid, (r) => { r.candidate.image = `ghcr.io/jremick/moodarr@sha256:${hex("e")}`; }),
+        ...(beta === 10 ? invalidSourceHashes(valid, 0) : []),
         { name: "baseline digest drift", report: mutate(valid, (r) => { r.baseline.image = `ghcr.io/jremick/moodarr@sha256:${hex("e")}`; }), exit: 0, accept: false },
         { name: "baseline revision drift", report: mutate(valid, (r) => { r.baseline.revision = "f".repeat(40); }), exit: 0, accept: false },
         { name: "lifecycle incomplete", report: mutate(valid, (r) => { r.lifecycle.incomplete = ["not_run"]; }), exit: 0, accept: false }
@@ -408,7 +447,7 @@ describe("local official candidate contracts require zero unresolved incompletes
 
   it("rejects an unknown validation or mode instead of treating it as passed", () => {
     const valid: Case = { name: "valid", report: cleanInstallReport(false), exit: 1, accept: false };
-    expect(accepted(runLocalCheck("beta10-upgrade-rollback", "rehearsal", requiredInstallModeCheckCodes, valid))).toBe(false);
+    expect(accepted(runLocalCheck("beta999-upgrade-rollback", "rehearsal", requiredInstallModeCheckCodes, valid))).toBe(false);
     const wrongMode = spawnSync("bash", [jobsScript, "check-report", "clean-install", "preview", writeReport(valid.report), "1"], { cwd: root, encoding: "utf8" });
     expect(accepted(wrongMode)).toBe(false);
   });

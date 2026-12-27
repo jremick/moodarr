@@ -2,6 +2,10 @@
 
 Moodarr's early-public-beta release process uses protected Git tags, immutable GitHub prereleases, and workflow-append-only GHCR version tags published from exact verified commits and bound to recorded immutable image digests.
 
+## Beta.11 dependency update
+
+Follow the [release gates for `v0.1.0-beta.11`](BETA11_RELEASE.md) for the signed image, direct beta.10 upgrade, restart, cold-backup rollback and fresh catalog validation.
+
 ## Beta.10 security release
 
 The [release gates for `v0.1.0-beta.10`](BETA10_RELEASE.md) cover the runtime update, provider output filtering, MCP request approval and upgrades from the published beta.9 image. Use the [signed release procedure](LOCAL_CI.md#release-trust) to validate, sign and promote the exact image. [GitHub Releases](https://github.com/jremick/moodarr/releases) records the published source, digest and assets.

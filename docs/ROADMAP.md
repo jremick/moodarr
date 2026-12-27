@@ -1,6 +1,6 @@
 # Moodarr roadmap
 
-As of 27 December 2026, the published baseline is **[v0.1.0-beta.9](https://github.com/jremick/moodarr/releases/tag/v0.1.0-beta.9)** at `9d2ca6c40808b0b2c642d035e6020e20691233fd`. [Beta.9](BETA9_RELEASE.md) restores editable feedback selections and updates matching dependencies. The [beta.10 source](BETA10_RELEASE.md) adds security fixes and an upgrade path from beta.9. Check [GitHub Releases](https://github.com/jremick/moodarr/releases) for publication and validation results. Drafts #106, #109 and #111 remain excluded.
+As of 27 December 2026, the latest GitHub prerelease is **[v0.1.0-beta.9](https://github.com/jremick/moodarr/releases/tag/v0.1.0-beta.9)** at `9d2ca6c40808b0b2c642d035e6020e20691233fd`. [Beta.9](BETA9_RELEASE.md) restores editable feedback selections and updates matching dependencies. The [beta.10 source](BETA10_RELEASE.md) adds security fixes and an upgrade path from beta.9. Check [GitHub Releases](https://github.com/jremick/moodarr/releases) for publication and validation results. Drafts #106, #109 and #111 remain excluded.
 
 Priority: complete outstanding fixes and validation before new features.
 
@@ -45,7 +45,7 @@ Beta.6 shipped BM25 ordering and tied-evidence fixes. [Beta.7](BETA7_RELEASE.md)
 ## Delivery order and gates
 
 - Preserve the existing browser regression coverage for shared feedback, multi-season TV requests, confirmation, cancellation, and uncertain retry. See [Plex and TV request validation](PLEX_AND_TV_REQUEST_VALIDATION_2026_09.md).
-- Use published beta.9 as the upgrade baseline for beta.10. For each release, agree its scope, freeze a new final source and candidate digest, pass its mandatory checks and obtain promotion approval. Retain the predecessor's exact image and matching backup for upgrade and rollback. Each candidate needs fresh evidence.
+- Test beta.11 against the [beta.10 image](BETA11_RELEASE.md) and all earlier supported upgrade paths. For each release, agree its scope, freeze a new final source and candidate digest, pass its mandatory checks and obtain promotion approval. Retain the predecessor's exact image and matching backup for upgrade and rollback. Each candidate needs fresh evidence.
 - Complete the available web/request-flow checks using disposable integrations, and keep real dedicated-account writes, the full browser/Unraid matrix and native Plex checks visible as separate evidence gaps. Independent ranking evaluation remains a separate task. Bind every later release report to its selected source, digest, and approved profile.
 - Then consider R5/R6 multi-user controls, confirmed R7/R8 gaps, and evidence-gated R9 experiments. R10 belongs with the external client maintainers. R11/R12 require deployment decisions before implementation.
 
